@@ -1,0 +1,12 @@
+{
+  "format": "patchvis-coordinates",
+  "version": "1.0",
+  "slide_id": "slide-a",
+  "coordinate_space": "slide_level0",
+  "magnification": 20,
+  "patch_size_px": [256, 256],
+  "patches": [
+    { "id": "patch-001", "x": 1024, "y": 2048 },
+    { "id": "patch-002", "x": 1536, "y": 2048, "metadata": { "existing_label": "region-a" } }
+  ]
+}

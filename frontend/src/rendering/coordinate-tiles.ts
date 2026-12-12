@@ -1,0 +1,155 @@
+import type OpenSeadragon from 'openseadragon';
+import { imageBlob } from '../api/client';
+
+// The OSD 5 downloader hooks and job fields are missing from @types/openseadragon 4.x.
+interface TileJob {
+  src: string;
+  loadWithAjax?: boolean;
+  postData?: string | null;
+  jobId: number | null;
+  finish: (image: HTMLImageElement | null, request: XMLHttpRequest | null, message?: string) => void;
+}
+interface Downloads {
+  downloadTileStart(job: TileJob): void;
+  downloadTileAbort(job: TileJob): void;
+}
+
+const TILE_IDLE_MS = 3 * 60_000;
+type RetainedTile = { blob: Blob; expiresAt: number };
+
+/** Keep successful same-origin GET tiles in the decoding viewer's bounded LRU. */
+export function retainCoordinateTiles(source: OpenSeadragon.TileSource, byteLimit = 24 * 1024 ** 2, tileLimit = 512): () => void {
+  const downloads = source as OpenSeadragon.TileSource & Downloads;
+  const nativeStart = downloads.downloadTileStart, nativeAbort = downloads.downloadTileAbort;
+  const retained = new Map<string, RetainedTile>(), pending = new Map<TileJob, () => void>();
+  let bytes = 0, active = true;
+  let expiryTimer: number | undefined;
+
+  function evict(key: string, tile: RetainedTile) {
+    retained.delete(key);
+    bytes -= tile.blob.size;
+  }
+  function expire(now: number) {
+    for (const [key, tile] of retained) {
+      if (tile.expiresAt > now) break;
+      evict(key, tile);
+    }
+  }
+  function scheduleExpiry() {
+    if (expiryTimer !== undefined) return;
+    const oldest = retained.values().next().value;
+    if (!oldest) return;
+    expiryTimer = window.setTimeout(() => {
+      expiryTimer = undefined;
+      expire(performance.now());
+      scheduleExpiry();
+    }, Math.max(1, Math.ceil(oldest.expiresAt - performance.now())));
+  }
+  function get(key: string) {
+    const now = performance.now();
+    expire(now);
+    const tile = retained.get(key);
+    if (tile) {
+      retained.delete(key);
+      tile.expiresAt = now + TILE_IDLE_MS;
+      retained.set(key, tile);
+    }
+    scheduleExpiry();
+    return tile?.blob;
+  }
+  function keep(key: string, blob: Blob) {
+    const now = performance.now();
+    expire(now);
+    const previous = retained.get(key);
+    if (previous) evict(key, previous);
+    if (blob.size && blob.size <= byteLimit && tileLimit > 0) {
+      retained.set(key, { blob, expiresAt: now + TILE_IDLE_MS });
+      bytes += blob.size;
+    }
+    for (const [oldest, tile] of retained) {
+      if (bytes <= byteLimit && retained.size <= tileLimit) break;
+      evict(oldest, tile);
+    }
+    scheduleExpiry();
+  }
+  function clearTimer(job: TileJob) {
+    if (job.jobId !== null) window.clearTimeout(job.jobId);
+  }
+
+  downloads.downloadTileStart = function (job) {
+    // OSD can start a scheduled retry after Viewer.destroy(). The source is
+    // shared only with this viewer's navigator, so neither may restart a load.
+    if (!active) { clearTimer(job); return; }
+    const url = new URL(job.src, document.baseURI);
+    if (job.loadWithAjax || job.postData || url.origin !== window.location.origin) {
+      nativeStart.call(this, job);
+      return;
+    }
+    const key = url.href, cached = get(key);
+    const controller = new AbortController();
+    const finish = job.finish;
+    let objectUrl: string | null = null, image: HTMLImageElement | null = null;
+
+    const release = () => {
+      pending.delete(job);
+      job.finish = finish;
+      controller.abort();
+      if (image) image.onload = image.onerror = null;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+    pending.set(job, () => {
+      clearTimer(job);
+      release();
+      image?.removeAttribute('src');
+    });
+    // OSD 5 calls finish directly on timeout. Abort the actual transfer/decode
+    // before it retries, and restore the original finish for the next attempt.
+    job.finish = (data, request, message) => {
+      release();
+      if (!data) image?.removeAttribute('src');
+      finish.call(job, data, request, message);
+    };
+
+    // Even cache hits complete asynchronously. OSD increments its in-flight
+    // count only after invoking downloadTileStart.
+    void (async () => {
+      try {
+        const blob = await (cached ?? imageBlob(job.src, controller.signal, 'no-store'));
+        if (controller.signal.aborted) return;
+        image = new Image();
+        objectUrl = URL.createObjectURL(blob);
+        image.onload = () => {
+          if (controller.signal.aborted) return;
+          if (!cached) keep(key, blob);
+          job.finish(image, null);
+        };
+        image.onerror = () => {
+          if (controller.signal.aborted) return;
+          const tile = retained.get(key);
+          if (cached && tile?.blob === cached) {
+            evict(key, tile);
+            scheduleExpiry();
+          }
+          job.finish(null, null, 'Image decode failed.');
+        };
+        image.src = objectUrl;
+      } catch {
+        if (!controller.signal.aborted) job.finish(null, null, 'Image load failed.');
+      }
+    })();
+  };
+  downloads.downloadTileAbort = function (job) {
+    const cancel = pending.get(job);
+    if (cancel) cancel();
+    else nativeAbort.call(this, job);
+  };
+  return () => {
+    if (!active) return;
+    active = false;
+    window.clearTimeout(expiryTimer);
+    expiryTimer = undefined;
+    for (const cancel of pending.values()) cancel();
+    retained.clear();
+    bytes = 0;
+  };
+}

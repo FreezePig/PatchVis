@@ -1,0 +1,47 @@
+.venv/
+node_modules/
+frontend/dist/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+.patchvis/
+.patchvis-provider/
+.patchvis-slide-benchmark/
+.patchvis-remote/
+.patchvis-qa/
+test-results/
+playwright-report/
+.downloads/
+*.tsbuildinfo
+
+# Local archives, generated evidence and data fixtures
+/.temp-delete/
+/reports/
+/examples/slide-directory-check-*/
+
+# Whole-slide images, coordinate datasets and service databases
+*.svs
+*.ndpi
+*.mrxs
+*.scn
+*.tif
+*.tiff
+*.h5
+*.hdf5
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# Local launch configuration and secrets
+/.claude/launch.json
+/.claude/settings.local.json
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db

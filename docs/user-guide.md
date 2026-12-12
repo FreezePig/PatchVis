@@ -1,0 +1,109 @@
+# PatchVis 使用指南
+
+WSI 坐标浏览与编辑工作台。前端使用 React、TypeScript、Vite、OpenSeadragon，后端使用 FastAPI、OpenSlide、SQLite。工作区归当前选择的本地或远程服务所有，文件浏览与执行发生在该服务上。
+
+## 项目导航
+
+| 内容 | 文档 |
+|---|---|
+| 运行架构、数据流与源码入口 | [核心架构与代码结构](architecture.md) |
+| 界面操作和输入格式 | [操作说明](patch-mode-operation-logic.md) · [工作区清单](patch-workspace-format.md) · [H5 契约](pathodynamics-coordinate-input.md) · [输入示例](../examples/README.md) |
+| HTTP 接口、目录授权和部署 | [接口契约](api-contract.md) · [OpenAPI](openapi.json) · [允许目录](allowed-directories.md) · [远程部署记录](server211-patchmode-deployment.md) |
+| 验证和审查 | [测试入口](testing.md) · [改造验收](patch-mode-redesign-acceptance.md) · [静态代码审查](code-review.md) |
+
+## 当前工作流
+
+- **单张打开**：选择一张 WSI 与一个或多个坐标 H5，无需 JSON。直接读取 PathoDynamics 原始 H5，保留 UID、稀疏 ID、源行、MPP、输出尺寸与已取整窗口。
+- **批量打开**：根目录 `patchvis.json` 仅需 `wsi_dir`、`h5_dir`，可加 `pairs`。默认不递归，按明确的 stem 规则配对；原始 `mpp_*.h5` 可用 pairs 精确关联。
+- **空间画布**：WSI 平移、缩放、适应全片、小地图与全部活动坐标。筛选命中直接进入同一个选中集合，支持 Ctrl/Cmd、Shift、框选、全选/反选与键盘导航。
+- **图层与详情**：未选中 Patch 支持隐藏/透明/全显，非 H5 背景独立控制；遮罩以矩形并集计算。焦点详情提供完整参考尺寸图像、坐标、物理范围与只读字段。
+- **增删与导出**：新增标准窗口、单删/批删、当前会话最多 20 步 Undo。草稿持久化，原件保留。默认导出 stage02 兼容 H5，支持浏览器下载或服务工作区另存，拒绝覆盖。
+- **Slide 切分**：选择 WSI 的原生金字塔层和 Patch 边长，可设置全片或矩形 ROI、步长或重叠率、组织比例阈值。后台使用双阶段 Otsu 与形态学估算组织比例，完成后进入 Patch mode。
+
+`image_uid` 只作 H5 元数据，不与 WSI 文件名强配对。边界异常可告警跳过或保留处理；结构错误拒开。选择、筛选、图层与视口只存页面内存，不再向服务端自动保存 ViewState。
+
+操作步骤见 [当前操作说明](patch-mode-operation-logic.md)，输入见 [工作区格式](patch-workspace-format.md)和 [H5 规范/下游边界](pathodynamics-coordinate-input.md)。
+
+## 安装与启动
+
+从项目根目录执行，首次安装需访问 Python/npm 包源：
+
+```powershell
+python scripts/bootstrap.py
+```
+
+启动本地后端：
+
+```powershell
+.venv/Scripts/python -m patchvis --port 8000
+```
+
+开发前端：
+
+```powershell
+npm --prefix frontend run dev
+```
+
+打开 <http://127.0.0.1:5173>。生产构建后，后端可直接提供页面：
+
+```powershell
+npm --prefix frontend run build
+```
+
+API 文档为 <http://127.0.0.1:8000/docs>。Linux/macOS 使用 `.venv/bin/python`。Windows/OpenSlide 安装细节参见 [锁定依赖](../requirements.lock.txt)和 [bootstrap 脚本](../scripts/bootstrap.py)。已有本地预览配置可在 `.claude/launch.json` 中查看。
+
+## 接入数据
+
+1. 右上角选择工作区所属服务。坐标工作台需要后端提供 `coordinate_collections`，原生层切分需要 `native_coordinate_split` 和安装 `opencv-python-headless`。
+2. 新建目录工作区，填写名称并浏览选择服务允许的根目录。目录授权配置见 [允许目录管理](allowed-directories.md)。
+3. 无清单时选择 WSI/H5，或只浏览 WSI。目录识别只登记直属 WSI；文件浏览可逐层打开深层文件。
+4. 有极简清单时创建后自动批量打开。后续“重读批量清单”重新检查配对；“刷新集合”只读取当前草稿，保留页面内选择和视口。
+5. 同一来源、同一异常策略再次打开复用草稿；改换跳过/保留策略会另建具名草稿。源文件变化时保留已有草稿，另建有明确提示的新集合；不自动合并历史编辑。
+
+最小批量配置：
+
+```json
+{
+  "wsi_dir": "slides/",
+  "h5_dir": "coordinates/",
+  "pairs": [
+    { "wsi": "slides/A.svs", "h5": "coordinates/run-A/mpp_0p500.h5" }
+  ]
+}
+```
+
+所有路径相对工作区根。禁止绝对路径、`..`、越界符号链接和隐藏读取外部文件的 H5 存储。原始文件无需复制进 PatchVis 数据目录。
+
+## 服务、认证与持久化
+
+远程服务通过本地同源代理访问，工作区、草稿、另存文件属于所选服务。服务切换保留独立查询会话，核对持久 service_id。令牌通过服务选择窗体配置，不返回前端。非 loopback 部署需令牌及部署方提供的 HTTPS。 [历史远程部署说明](remote-slide-server211.md)
+
+`.patchvis/workspace.sqlite3` 保存当前草稿与基础资源引用；图像缓存可重建。SQLite WAL 数据目录应位于本地磁盘，同一 data-dir 只由一个服务打开。Undo 与操作进度在内存中，服务重启后不保证恢复；已写入草稿保留。导出期间暂停该集合编辑。
+
+新主界面已移除旧图库比较、独立图片/JSON/CSV 导入、位置修订/重取图、复杂任务中心和快照入口。保留的旧底层 API/样例不属于当前工作流；本次不迁移旧库、不清空用户数据库。
+
+## 验证
+
+后端回归：
+
+```powershell
+.venv/Scripts/python -m pytest backend/tests
+```
+
+前端单元与交互测试：
+
+```powershell
+npm --prefix frontend run test
+```
+
+生产构建：
+
+```powershell
+npm --prefix frontend run build
+```
+
+坐标工作流采用 [合成夹具](../scripts/coordinate_fixture.py)。实际通过项、浏览器证据和验证范围见 [改造验收报告](patch-mode-redesign-acceptance.md)。仓库现有 Playwright 默认入口仍运行首版界面用例，当前坐标工作流的浏览器验收范围见 [测试说明](testing.md)。
+
+初期的服务、性能与真实样本证据见 [首版验收](verification.md)、[Slide 加载优化](slide-loading-performance.md)和 [CPTAC 加载检查](cptac-loading-investigation.md)。这些记录引用的 `reports/` 文件为本地历史产物，Git 忽略该目录。依赖、构建结果、服务数据库、样本下载和本地归档也由 `.gitignore` 排除。
+
+默认导出保持 stage02 datasets/dtype/属性与稳定 ID。接入完整 PathoDynamics 运行仍须登记新 coords_path、UID/MPP/count 与其任务/哈希信息；文件可读不等于既有运行完整性检查自动通过。

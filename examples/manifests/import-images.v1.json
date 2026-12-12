@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0",
+  "import_id": "import-images-001",
+  "workspace_id": "workspace-demo",
+  "collection_id": "collection-demo",
+  "kind": "images",
+  "items": [
+    {
+      "external_patch_id": "image-001",
+      "asset_ref": {
+        "source_id": "local-data",
+        "asset_id": "asset-001",
+        "content_version": "av-001"
+      },
+      "location": {
+        "slide_ref": {
+          "source_id": "remote-data",
+          "slide_id": "slide-001",
+          "content_version": "sv-001"
+        },
+        "geometry_l0": {
+          "x": 12000,
+          "y": 8000,
+          "width": 1024,
+          "height": 1024
+        }
+      },
+      "metadata": {
+        "group": "example",
+        "existing_label": "region-a"
+      }
+    },
+    {
+      "external_patch_id": "image-002",
+      "asset_ref": {
+        "source_id": "local-data",
+        "asset_id": "asset-002",
+        "content_version": "av-002"
+      },
+      "input_provenance": {
+        "slide_hint": {
+          "source_id": "remote-data",
+          "slide_id": "slide-001"
+        }
+      },
+      "metadata": {
+        "group": "example"
+      }
+    }
+  ]
+}

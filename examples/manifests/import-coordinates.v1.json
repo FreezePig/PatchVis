@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "import_id": "import-coordinates-001",
+  "workspace_id": "workspace-demo",
+  "collection_id": "collection-demo",
+  "kind": "coordinates",
+  "coordinate_space": {
+    "name": "slide_level0",
+    "units": "pixel",
+    "origin": "top_left",
+    "bounds": "half_open"
+  },
+  "items": [
+    {
+      "external_patch_id": "coordinate-001",
+      "slide_ref": {
+        "source_id": "remote-data",
+        "slide_id": "slide-001",
+        "content_version": "sv-001"
+      },
+      "geometry_l0": {
+        "x": 12000,
+        "y": 8000,
+        "width": 1024,
+        "height": 1024
+      },
+      "sampling": {
+        "output_size_px": [256, 256]
+      },
+      "metadata": {
+        "group": "example"
+      }
+    }
+  ]
+}

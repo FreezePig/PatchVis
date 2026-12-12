@@ -1,0 +1,286 @@
+{
+  "schema_version": "1.0",
+  "format": "patchvis-workspace-snapshot",
+  "export_id": "export-demo-001",
+  "workspace": {
+    "workspace_id": "workspace-demo",
+    "name": "Contract example"
+  },
+  "sources": [
+    {
+      "source_id": "local-data",
+      "kind": "filesystem",
+      "root_alias": "local-inputs"
+    },
+    {
+      "source_id": "remote-data",
+      "kind": "patchvis",
+      "provider_service_id": "service-remote-demo",
+      "endpoint_hint": "https://example.invalid/patchvis"
+    }
+  ],
+  "resources": [
+    {
+      "kind": "slide",
+      "source_id": "remote-data",
+      "slide_id": "slide-001",
+      "content_version": "sv-001",
+      "version_strength": "fingerprint",
+      "relative_locator": "slides/example.svs",
+      "metadata": {
+        "dimensions_l0": [40000, 30000],
+        "native_levels": [
+          {"level": 0, "scale_x": 1, "scale_y": 1},
+          {"level": 1, "scale_x": 2, "scale_y": 2},
+          {"level": 2, "scale_x": 4, "scale_y": 4}
+        ]
+      }
+    },
+    {
+      "kind": "asset",
+      "source_id": "local-data",
+      "asset_id": "asset-001",
+      "content_version": "av-001",
+      "version_strength": "fingerprint",
+      "relative_locator": "patches/example-001.png",
+      "metadata": {"pixel_size_px": [256, 256]}
+    },
+    {
+      "kind": "asset",
+      "source_id": "local-data",
+      "asset_id": "asset-002",
+      "content_version": "av-002",
+      "version_strength": "fingerprint",
+      "relative_locator": "patches/example-002.png",
+      "metadata": {"pixel_size_px": [256, 256]}
+    }
+  ],
+  "collections": [
+    {"collection_id": "collection-demo", "name": "Example patches"}
+  ],
+  "patches": [
+    {
+      "patch_id": "patch-coordinate-001",
+      "collection_id": "collection-demo",
+      "external_patch_id": "coordinate-001",
+      "current_pixel_version": 1,
+      "current_binding": {"binding_id": "binding-coordinate-001", "revision": 1},
+      "input_provenance": {
+        "import_id": "import-coordinates-001",
+        "external_patch_id": "coordinate-001"
+      },
+      "metadata": {"group": "example"}
+    },
+    {
+      "patch_id": "patch-image-001",
+      "collection_id": "collection-demo",
+      "external_patch_id": "image-001",
+      "current_pixel_version": 1,
+      "current_binding": {"binding_id": "binding-image-001", "revision": 2},
+      "input_provenance": {
+        "import_id": "import-images-001",
+        "external_patch_id": "image-001"
+      },
+      "metadata": {"group": "example", "existing_label": "region-a"}
+    },
+    {
+      "patch_id": "patch-image-002",
+      "collection_id": "collection-demo",
+      "external_patch_id": "image-002",
+      "current_pixel_version": 1,
+      "current_binding": null,
+      "input_provenance": {
+        "import_id": "import-images-001",
+        "external_patch_id": "image-002"
+      },
+      "metadata": {"group": "example"}
+    }
+  ],
+  "pixel_versions": [
+    {
+      "patch_id": "patch-coordinate-001",
+      "pixel_version": 1,
+      "pixel_size_px": [256, 256],
+      "source": {
+        "type": "slide_region",
+        "slide_ref": {
+          "source_id": "remote-data",
+          "slide_id": "slide-001",
+          "content_version": "sv-001"
+        },
+        "geometry_l0": {"x": 12000, "y": 8000, "width": 1024, "height": 1024}
+      },
+      "recipe": {
+        "pipeline_version": "region-v1",
+        "native_level": 2,
+        "read_location_l0": [12000, 8000],
+        "read_size_level": [256, 256],
+        "crop_box_level": [0, 0, 256, 256],
+        "output_size_px": [256, 256],
+        "resampling": "bilinear",
+        "color_policy": "srgb-v1",
+        "alpha_background_rgb": [255, 255, 255],
+        "out_of_bounds": "reject"
+      }
+    },
+    {
+      "patch_id": "patch-image-001",
+      "pixel_version": 1,
+      "pixel_size_px": [256, 256],
+      "source": {
+        "type": "asset",
+        "asset_ref": {
+          "source_id": "local-data",
+          "asset_id": "asset-001",
+          "content_version": "av-001"
+        }
+      },
+      "recipe": {
+        "pipeline_version": "asset-v1",
+        "orientation": "exif_transpose",
+        "color_policy": "srgb-v1",
+        "alpha_background_rgb": [255, 255, 255],
+        "output_size_px": [256, 256]
+      }
+    },
+    {
+      "patch_id": "patch-image-002",
+      "pixel_version": 1,
+      "pixel_size_px": [256, 256],
+      "source": {
+        "type": "asset",
+        "asset_ref": {
+          "source_id": "local-data",
+          "asset_id": "asset-002",
+          "content_version": "av-002"
+        }
+      },
+      "recipe": {
+        "pipeline_version": "asset-v1",
+        "orientation": "exif_transpose",
+        "color_policy": "srgb-v1",
+        "alpha_background_rgb": [255, 255, 255],
+        "output_size_px": [256, 256]
+      }
+    }
+  ],
+  "binding_revisions": [
+    {
+      "patch_id": "patch-coordinate-001",
+      "binding_id": "binding-coordinate-001",
+      "revision": 1,
+      "pixel_version": 1,
+      "state": "bound",
+      "origin": "coordinate_import",
+      "slide_ref": {
+        "source_id": "remote-data",
+        "slide_id": "slide-001",
+        "content_version": "sv-001"
+      },
+      "geometry_l0": {"x": 12000, "y": 8000, "width": 1024, "height": 1024},
+      "patch_to_slide_l0": [[4, 0, 12000], [0, 4, 8000], [0, 0, 1]]
+    },
+    {
+      "patch_id": "patch-image-001",
+      "binding_id": "binding-image-001",
+      "revision": 1,
+      "pixel_version": 1,
+      "state": "bound",
+      "origin": "coordinate_import",
+      "slide_ref": {
+        "source_id": "remote-data",
+        "slide_id": "slide-001",
+        "content_version": "sv-001"
+      },
+      "geometry_l0": {"x": 12000, "y": 8000, "width": 1024, "height": 1024},
+      "patch_to_slide_l0": [[4, 0, 12000], [0, 4, 8000], [0, 0, 1]]
+    },
+    {
+      "patch_id": "patch-image-001",
+      "binding_id": "binding-image-001",
+      "revision": 2,
+      "pixel_version": 1,
+      "state": "bound",
+      "origin": "explicit_coordinate_update",
+      "slide_ref": {
+        "source_id": "remote-data",
+        "slide_id": "slide-001",
+        "content_version": "sv-001"
+      },
+      "geometry_l0": {"x": 12200, "y": 8000, "width": 1024, "height": 1024},
+      "patch_to_slide_l0": [[4, 0, 12200], [0, 4, 8000], [0, 0, 1]]
+    }
+  ],
+  "original_inputs": [
+    {
+      "schema_version": "1.0",
+      "import_id": "import-coordinates-001",
+      "workspace_id": "workspace-demo",
+      "collection_id": "collection-demo",
+      "kind": "coordinates",
+      "coordinate_space": {
+        "name": "slide_level0",
+        "units": "pixel",
+        "origin": "top_left",
+        "bounds": "half_open"
+      },
+      "items": [
+        {
+          "external_patch_id": "coordinate-001",
+          "slide_ref": {
+            "source_id": "remote-data",
+            "slide_id": "slide-001",
+            "content_version": "sv-001"
+          },
+          "geometry_l0": {"x": 12000, "y": 8000, "width": 1024, "height": 1024},
+          "sampling": {"output_size_px": [256, 256]},
+          "metadata": {"group": "example"}
+        }
+      ]
+    },
+    {
+      "schema_version": "1.0",
+      "import_id": "import-images-001",
+      "workspace_id": "workspace-demo",
+      "collection_id": "collection-demo",
+      "kind": "images",
+      "items": [
+        {
+          "external_patch_id": "image-001",
+          "asset_ref": {
+            "source_id": "local-data",
+            "asset_id": "asset-001",
+            "content_version": "av-001"
+          },
+          "location": {
+            "slide_ref": {
+              "source_id": "remote-data",
+              "slide_id": "slide-001",
+              "content_version": "sv-001"
+            },
+            "geometry_l0": {"x": 12000, "y": 8000, "width": 1024, "height": 1024}
+          },
+          "metadata": {"group": "example", "existing_label": "region-a"}
+        },
+        {
+          "external_patch_id": "image-002",
+          "asset_ref": {
+            "source_id": "local-data",
+            "asset_id": "asset-002",
+            "content_version": "av-002"
+          },
+          "input_provenance": {
+            "slide_hint": {"source_id": "remote-data", "slide_id": "slide-001"}
+          },
+          "metadata": {"group": "example"}
+        }
+      ]
+    }
+  ],
+  "view_state": {
+    "viewer_mode": "patch",
+    "selected_collection_id": "collection-demo",
+    "selected_patch_id": "patch-image-001",
+    "slide_view": null
+  }
+}

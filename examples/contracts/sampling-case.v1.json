@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0",
+  "case_id": "fractional-input-to-integer-region",
+  "description": "Design fixture only; expected geometry and recipe, without a real slide image.",
+  "source_metadata": {
+    "dimensions_l0": [40000, 30000],
+    "native_levels": [
+      {"level": 0, "scale_x": 1, "scale_y": 1},
+      {"level": 1, "scale_x": 2, "scale_y": 2},
+      {"level": 2, "scale_x": 4, "scale_y": 4}
+    ]
+  },
+  "raw_import": {
+    "geometry_l0": {
+      "x": 100.25,
+      "y": 200.75,
+      "width": 1023.5,
+      "height": 511.5
+    },
+    "sampling": {
+      "output_size_px": [256, 128]
+    }
+  },
+  "expected": {
+    "geometry_l0": {
+      "x": 100,
+      "y": 200,
+      "width": 1024,
+      "height": 513
+    },
+    "recipe": {
+      "pipeline_version": "region-v1",
+      "native_level": 2,
+      "read_location_l0": [100, 200],
+      "read_size_level": [256, 129],
+      "crop_box_level": [0, 0, 256, 128.25],
+      "output_size_px": [256, 128],
+      "resampling": "bilinear",
+      "color_policy": "srgb-v1",
+      "alpha_background_rgb": [255, 255, 255],
+      "out_of_bounds": "reject"
+    },
+    "patch_to_slide_l0": [
+      [4, 0, 100],
+      [0, 4.0078125, 200],
+      [0, 0, 1]
+    ]
+  }
+}

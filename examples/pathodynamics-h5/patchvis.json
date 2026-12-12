@@ -1,0 +1,7 @@
+{
+  "wsi_dir": "slides/",
+  "h5_dir": "coordinates/",
+  "pairs": [
+    { "wsi": "slides/A.svs", "h5": "coordinates/mpp_0p500.h5" }
+  ]
+}
