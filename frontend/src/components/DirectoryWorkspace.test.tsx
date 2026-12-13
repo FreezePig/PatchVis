@@ -14,7 +14,7 @@ vi.mock('./CoordinateCanvas', () => ({ CoordinateCanvas: (props: CoordinateCanva
 const workspace = { workspace_id: 'w', state: 'ready', directory_source_id: 'source', name: '项目', directory: '/data' };
 const defaultRoots = [{ name: '项目', path: '/data' }];
 const slide = (name: string) => ({ kind: 'slide', source_id: 'source', slide_id: name, content_version: 'v2', relative_locator: name, metadata: {} });
-const collection = (id: string) => ({ collection_id: id, name: id, slide_ref: slide(id === '之前' ? 'A.tif' : 'B.tif'), attrs: {}, warning_count: 0 });
+const collection = (id: string) => ({ collection_id: id, name: id, slide_ref: slide(id === '之前' ? 'A.tif' : 'B.tif'), attrs: {}, warning_count: 0, extension_reasons: [] });
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const click = (name: string | RegExp) => fireEvent.click(button(name));
 const post = (route: string) => requests.filter(r => r.path.endsWith(route) && r.body).map(r => r.body);
@@ -25,6 +25,7 @@ interface Fixtures {
   remote?: boolean; direct?: boolean; existing?: boolean; manifest?: boolean; forbidden?: boolean; duplicateNames?: boolean;
   native?: boolean; proxied?: boolean; roots?: typeof defaultRoots;
   pick?: () => Response | Promise<Response>;
+  register?: () => Promise<Response>;
   blockedChild?: boolean;
   h5Poll?: Promise<Response>;
   failFirstBatch?: boolean;
@@ -35,7 +36,7 @@ interface Fixtures {
 }
 
 function mount({ remote = false, direct = true, existing = false, manifest = false, forbidden = false, duplicateNames = false,
-  native = remote, proxied = remote, roots = defaultRoots, pick, blockedChild,
+  native = remote, proxied = remote, roots = defaultRoots, pick, register, blockedChild,
   h5Poll, failFirstBatch, getResources, directorySlides = ['B.tif'], registered = ['A.tif', 'B.tif'], discovery }: Fixtures = {}) {
   const server = remote ? { server_id: 'remote', kind: 'remote' as const, service_id: 'owner', name: 'server211' } : LOCAL_SERVER;
   const bound = proxied ? createApi('/api/v1/servers/remote/proxy') : api;
@@ -71,6 +72,7 @@ function mount({ remote = false, direct = true, existing = false, manifest = fal
       ...(manifest ? [{ name: 'patchvis.json', path: 'patchvis.json', kind: 'manifest' }] : []),
     ] });
     if (path.endsWith('/discovery')) return discovery?.() ?? json({ state: 'completed', registered: directorySlides.length });
+    if (path.endsWith('/resources') && body && register) return register();
     if (path.endsWith('/resources') && !body && getResources) return getResources();
     if (path.endsWith('/resources')) return json(body ? slide(body.relative_locator) : { items: registered.map(slide) });
     if (path.endsWith('/metadata')) return json(slide(path.includes('/B.tif/') ? 'B.tif' : 'A.tif'));
@@ -133,6 +135,48 @@ it.each([false, true])('picks files or a directory on the first click and leaves
   expect(requests.filter(r => r.body && !r.path.endsWith('/filesystem/pick'))).toEqual([]);
   expect(requests.some(r => /filesystem\/(inputs|directories)|coordinate-files/.test(r.path))).toBe(false);
   expect(localStorage.getItem('patchvis.coordinate-workspace.local')).toBeNull();
+});
+
+it.each(['cancel', 'failure', 'success'])('blocks H5 export throughout native selection and slide registration (%s)', async outcome => {
+  let select!: (response: Response) => void, register!: (response: Response) => void;
+  const picking = new Promise<Response>(resolve => { select = resolve; });
+  const registering = new Promise<Response>(resolve => { register = resolve; });
+  mount({ existing: true, native: true, pick: () => picking, register: () => registering });
+  const save = within(await screen.findByRole('group', { name: '管理坐标集合 之前' })).getByRole('button', { name: '保存 H5' });
+  await waitFor(() => expect(button('点选')).toBeEnabled());
+  expect(save).toBeEnabled();
+  const locked = () => {
+    fireEvent.click(save);
+    expect(screen.queryByRole('dialog', { name: '导出 H5' })).toBeNull();
+    expect(save.closest('main')).toHaveAttribute('inert');
+    expect(save).toBeDisabled();
+  };
+  click('打开文件');
+  locked();
+  if (outcome === 'cancel') {
+    select(Response.json(null));
+  } else {
+    select(Response.json({ workspace, wsi: 'B.tif', h5: [] }));
+    await waitFor(() => expect(post('/resources')).toHaveLength(1));
+    locked();
+    if (outcome === 'success') {
+      register(Response.json(slide('B.tif')));
+      await screen.findByRole('heading', { name: 'B.tif' });
+      expect(save).not.toBeInTheDocument();
+    } else {
+      register(Response.json({ detail: '无法登记切片' }, { status: 409 }));
+      const fallback = within(await screen.findByRole('dialog', { name: '打开文件' }));
+      expect(fallback.getByRole('button', { name: '从本机选择文件' })).toBeEnabled();
+      expect(await fallback.findByRole('radio', { name: /B.tif/ })).toBeEnabled();
+      fireEvent.click(fallback.getByRole('button', { name: '取消' }));
+    }
+  }
+  await waitFor(() => expect(button('打开文件')).toBeEnabled());
+  expect(screen.getByRole('main')).not.toHaveAttribute('inert');
+  if (outcome !== 'success') {
+    fireEvent.click(save);
+    expect(await screen.findByRole('dialog', { name: '导出 H5' })).toBeVisible();
+  }
 });
 
 it('submits a native WSI and multiple H5 files once without reading the manifest and supports a custom policy', async () => {
