@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 import anyio
 from fastapi import Depends, FastAPI, Request
@@ -11,8 +12,10 @@ from starlette.requests import ClientDisconnect
 
 from patchvis.api.schemas import (
     AllowedRootsRecord, AllowedRootsUpdate, DirectoryListing, DirectoryScan, DirectoryWorkspaceCreate, DirectoryWorkspaceResult,
+    InputListing, OpenDirectory, OpenFiles, OpenResult, PickInput,
     RemoteServer, ServerCreate, Servers, ServerUpdate, ServiceInfo, WorkspaceRecord,
 )
+from patchvis.domain.errors import AppError
 from patchvis.infrastructure.imaging import SLIDE_EXTENSIONS
 from patchvis.infrastructure.servers import proxy_path
 
@@ -101,6 +104,21 @@ async def proxy_request(request, registry, server_id, rest):
                     await close_response(result)
 
 
+def native_picker_enabled(request, runtime):
+    if not runtime.settings.native_picker or runtime.root_access.snapshot.source not in {"startup", "session"}:
+        return False
+    headers = request.headers
+    host = headers.get("host", "")
+    if (not request.client or request.client.host not in {"127.0.0.1", "::1"}
+            or not re.fullmatch(r"(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?", host)
+            or any(key in {"forwarded", "x-patchvis-proxy"} or key.startswith("x-forwarded-") for key in headers)
+            or headers.get("sec-fetch-site", "same-origin") != "same-origin"):
+        return False
+    # Browsers may omit Origin on same-origin GET, never on a picker POST.
+    origins = headers.getlist("origin")
+    return (not origins and request.method == "GET") or origins == [f"{request.url.scheme}://{host}"]
+
+
 def add_service_routes(app: FastAPI, rt, config):
     # Middleware enforces the separate credential; this dependency also makes
     # the administrator Bearer input available in OpenAPI/Swagger Authorize.
@@ -110,13 +128,31 @@ def add_service_routes(app: FastAPI, rt, config):
     @app.get("/api/v1/service", response_model=ServiceInfo)
     def service(request: Request):
         return {"status": "ok", "service_id": rt(request).service_id, "name": config.service_name,
-                "capabilities": {"directory_browser": True, "directory_workspaces": True, "patch_workspaces": True,
+                "capabilities": {"direct_open": True, "native_picker": native_picker_enabled(request, rt(request)),
+                                 "directory_browser": True, "directory_workspaces": True, "patch_workspaces": True,
                                  "pathodynamics_h5": True, "coordinate_collections": True, "coordinate_collection_delete": True,
                                  "native_coordinate_split": True, "slide_extensions": list(SLIDE_EXTENSIONS)}}
 
     @app.get("/api/v1/filesystem/directories", response_model=DirectoryListing)
     def directories(request: Request, path: str | None = None):
         return rt(request).directories.browse(path)
+
+    @app.get("/api/v1/filesystem/inputs", response_model=InputListing)
+    def inputs(request: Request, path: str | None = None):
+        return rt(request).directories.browse(path, inputs=True)
+
+    @app.post("/api/v1/workspaces/open", response_model=OpenResult)
+    def open_workspace(request: Request, body: OpenDirectory | OpenFiles):
+        return rt(request).directories.open(**body.model_dump())
+
+    @app.post("/api/v1/filesystem/pick", response_model=OpenResult | None)
+    def pick(request: Request, body: PickInput):
+        runtime = rt(request)
+        if not native_picker_enabled(request, runtime):
+            raise AppError("picker_disabled", "Native dialogs require an unmanaged local desktop session", 403)
+        if request.query_params:
+            raise AppError("invalid_input", "The local picker accepts only the selection kind", 422)
+        return runtime.directories.pick(body.kind)
 
     @app.get("/api/v1/filesystem/allowed-roots", response_model=AllowedRootsRecord)
     @app.get("/api/v1/admin/filesystem/allowed-roots", response_model=AllowedRootsRecord, dependencies=[admin_auth])

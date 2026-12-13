@@ -19,6 +19,7 @@ class Settings:
     admin_token: str | None = field(default_factory=lambda: os.getenv("PATCHVIS_ADMIN_TOKEN"), repr=False)
     service_name: str = field(default_factory=lambda: os.getenv("PATCHVIS_SERVICE_NAME", "PatchVis"))
     directory_roots: tuple[Path, ...] = field(init=False)
+    native_picker: bool = field(init=False, default=False)
     discovery_files: int = 5000
     discovery_entries: int = 100_000
     discovery_depth: int = 64

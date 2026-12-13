@@ -40,10 +40,13 @@ export interface ViewState {
 }
 export interface ErrorBody { code: string; message: string; retryable?: boolean; resource_ref?: unknown }
 export interface ServerProfile { server_id: string; name: string; kind: 'local' | 'remote'; endpoint?: string; service_id?: string }
-export interface ServiceInfo { status: string; service_id: string; name: string; capabilities: { directory_browser: boolean; directory_workspaces: boolean; slide_extensions: string[]; patch_workspaces?: boolean; pathodynamics_h5?: boolean; coordinate_collections?: boolean; coordinate_collection_delete?: boolean; native_coordinate_split?: boolean } }
+export interface ServiceInfo { status: string; service_id: string; name: string; capabilities: { direct_open?: boolean; native_picker?: boolean; directory_browser: boolean; directory_workspaces: boolean; slide_extensions: string[]; patch_workspaces?: boolean; pathodynamics_h5?: boolean; coordinate_collections?: boolean; coordinate_collection_delete?: boolean; native_coordinate_split?: boolean } }
 export interface DirectoryEntry { name: string; path: string }
 export interface DirectoryListing { path: string | null; parent: string | null; roots: DirectoryEntry[]; directories: DirectoryEntry[] }
 export interface PatchInputJob { job_id: string; collection_id: string; name: string; kind: 'coordinates' | 'images'; total: number; magnification?: number; slide_name?: string; reference_mpp?: number; source_format?: 'pathodynamics-h5'; part?: number; parts?: number }
+export interface InputListing extends DirectoryListing { files: (DirectoryEntry & { kind: 'slide' | 'h5' })[] }
+export interface OpenResult { workspace: Workspace; wsi: string | null; h5: string[] }
+export type OpenKind = 'files' | 'directory';
 export interface DirectoryScan {
   job_id: string | null; state: 'idle' | 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
   processed: number; registered: number; failed: number; total: number | null;

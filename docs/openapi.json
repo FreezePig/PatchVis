@@ -70,6 +70,144 @@
         }
       }
     },
+    "/api/v1/filesystem/inputs": {
+      "get": {
+        "summary": "Inputs",
+        "operationId": "inputs_api_v1_filesystem_inputs_get",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InputListing"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/workspaces/open": {
+      "post": {
+        "summary": "Open Workspace",
+        "operationId": "open_workspace_api_v1_workspaces_open_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/OpenDirectory"
+                  },
+                  {
+                    "$ref": "#/components/schemas/OpenFiles"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/filesystem/pick": {
+      "post": {
+        "summary": "Pick",
+        "operationId": "pick_api_v1_filesystem_pick_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PickInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/OpenResult"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Pick Api V1 Filesystem Pick Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/filesystem/allowed-roots": {
       "get": {
         "summary": "Allowed Roots",
@@ -3965,7 +4103,8 @@
             "enum": [
               "startup",
               "saved",
-              "file"
+              "file",
+              "session"
             ],
             "title": "Source"
           },
@@ -4607,6 +4746,89 @@
         ],
         "title": "ImportManifest"
       },
+      "InputFile": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "slide",
+              "h5"
+            ],
+            "title": "Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "path",
+          "kind"
+        ],
+        "title": "InputFile"
+      },
+      "InputListing": {
+        "properties": {
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent"
+          },
+          "roots": {
+            "items": {
+              "$ref": "#/components/schemas/DirectoryEntry"
+            },
+            "type": "array",
+            "title": "Roots"
+          },
+          "directories": {
+            "items": {
+              "$ref": "#/components/schemas/DirectoryEntry"
+            },
+            "type": "array",
+            "title": "Directories"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/InputFile"
+            },
+            "type": "array",
+            "title": "Files"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "parent",
+          "roots",
+          "directories",
+          "files"
+        ],
+        "title": "InputListing"
+      },
       "LocalServer": {
         "properties": {
           "server_id": {
@@ -4666,6 +4888,99 @@
           "h5"
         ],
         "title": "OpenCoordinates"
+      },
+      "OpenDirectory": {
+        "properties": {
+          "directory": {
+            "type": "string",
+            "maxLength": 32767,
+            "minLength": 1,
+            "title": "Directory"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "directory"
+        ],
+        "title": "OpenDirectory"
+      },
+      "OpenFiles": {
+        "properties": {
+          "wsi": {
+            "type": "string",
+            "maxLength": 32767,
+            "minLength": 1,
+            "title": "Wsi"
+          },
+          "h5": {
+            "items": {
+              "type": "string",
+              "maxLength": 32767,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 5000,
+            "title": "H5"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "wsi",
+          "h5"
+        ],
+        "title": "OpenFiles"
+      },
+      "OpenResult": {
+        "properties": {
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceRecord"
+          },
+          "wsi": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wsi"
+          },
+          "h5": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "H5"
+          }
+        },
+        "type": "object",
+        "required": [
+          "workspace",
+          "wsi",
+          "h5"
+        ],
+        "title": "OpenResult"
+      },
+      "PickInput": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "files",
+              "directory"
+            ],
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "PickInput"
       },
       "ProviderRegionRequest": {
         "properties": {
@@ -4966,6 +5281,16 @@
           "directory_workspaces": {
             "type": "boolean",
             "title": "Directory Workspaces"
+          },
+          "direct_open": {
+            "type": "boolean",
+            "title": "Direct Open",
+            "default": false
+          },
+          "native_picker": {
+            "type": "boolean",
+            "title": "Native Picker",
+            "default": false
           },
           "patch_workspaces": {
             "type": "boolean",

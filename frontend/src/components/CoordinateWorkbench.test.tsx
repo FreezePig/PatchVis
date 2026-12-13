@@ -204,7 +204,10 @@ describe('coordinate workbench core selection and edit flow', () => {
     expect(sidebar.queryByRole('button', { name: /^Coordinates/ })).toBeNull();
     expect(sidebar.queryByRole('button', { name: '重读批量清单' })).toBeNull();
     expect(sidebar.queryByLabelText('批量导入时的 H5 越界坐标处理')).toBeNull();
-    expect(sidebar.getByRole('button', { name: '打开 WSI' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '打开文件' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '打开工作区' })).toBeVisible();
+    expect(screen.getByTestId('service-button')).toHaveTextContent(/本机.*切换来源/);
+    expect(screen.queryByRole('option', { name: '新建工作区' })).toBeNull();
     expect(canvas.props.slideControls?.host?.parentElement).toBe(screen.getByTestId('workspace-sidebar'));
     fireEvent.click(screen.getByRole('button', { name: '图块模式' }));
     await waitFor(() => expect(canvas.props.selected).toEqual(new Set(originalRows.map(row => row.patch_id))));

@@ -1,4 +1,4 @@
-import type { Context, ErrorBody, Job, Page, Patch, Resource, SlideRef, Source, ViewState, Workspace, Collection, ServerProfile, ServiceInfo, DirectoryListing, DirectoryScan, DirectoryWorkspace } from './types';
+import type { Context, ErrorBody, Job, Page, Patch, Resource, SlideRef, Source, ViewState, Workspace, Collection, ServerProfile, ServiceInfo, DirectoryListing, DirectoryScan, DirectoryWorkspace, InputListing, OpenKind, OpenResult } from './types';
 
 const LOCAL_BASE = '/api/v1';
 export const enc = encodeURIComponent;
@@ -77,6 +77,8 @@ export function createApi(base = LOCAL_BASE) {
     serviceInfo: (signal?: AbortSignal) => request<ServiceInfo>(`${base}/service`, { signal, timeoutMs: 10000 }),
     session: (token: string) => request<{ authenticated: boolean }>(`${base}/session`, json('POST', { token })),
     directories: (path?: string, signal?: AbortSignal) => request<DirectoryListing>(`${base}/filesystem/directories${path ? `?path=${enc(path)}` : ''}`, { signal, timeoutMs: 15000 }),
+    inputs: (path?: string, signal?: AbortSignal) => request<InputListing>(`${base}/filesystem/inputs${path ? `?path=${enc(path)}` : ''}`, { signal, timeoutMs: 15000 }),
+    openWorkspace: (input: { directory: string } | { wsi: string; h5: string[] }) => request<OpenResult>(`${base}/workspaces/open`, json('POST', input)),
     createDirectoryWorkspace: (name: string, directory: string) => request<DirectoryWorkspace>(`${base}/workspaces/from-directory`, { ...json('POST', { name, directory }), timeoutMs: 30000 }),
     discovery: (wid: string, signal?: AbortSignal) => request<DirectoryScan>(`${workspacePath(wid)}/discovery`, { signal, timeoutMs: 10000 }),
     startDiscovery: (wid: string) => request<DirectoryScan>(`${workspacePath(wid)}/discovery`, { ...json('POST'), timeoutMs: 10000 }),
@@ -116,6 +118,8 @@ export function createApi(base = LOCAL_BASE) {
 }
 export type ApiClient = ReturnType<typeof createApi>;
 export const api = createApi();
+// A desktop dialog can only be requested from this computer, never a proxy.
+export const pickLocal = (kind: OpenKind) => request<OpenResult | null>(`${LOCAL_BASE}/filesystem/pick`, json('POST', { kind }));
 export const serversApi = {
   list: (signal?: AbortSignal) => request<{ items: ServerProfile[] }>(`${LOCAL_BASE}/servers`, { signal, timeoutMs: 10000 }),
   save: (body: { name: string; endpoint: string; token?: string }, id?: string) => request<ServerProfile>(`${LOCAL_BASE}/servers${id ? `/${enc(id)}` : ''}`, { ...json(id ? 'PUT' : 'POST', body), timeoutMs: 20000 }),
