@@ -15,6 +15,7 @@ import { Empty, ErrorNotice, Modal, ReadonlyData, submit, useAction } from './sh
 const CoordinateCanvas = lazy(() => import('./CoordinateCanvas').then(module => ({ default: module.CoordinateCanvas })));
 const activeOperation = (operation: CoordinateOperation | null | undefined) => !!operation && ['queued', 'running'].includes(operation.state);
 const slideRef = (resource: Resource): SlideRef => ({ source_id: resource.source_id, slide_id: resource.slide_id!, content_version: resource.content_version });
+const matchesSlide = (item: Resource, ref: SlideRef) => item.source_id === ref.source_id && item.slide_id === ref.slide_id && item.content_version === ref.content_version;
 const emptyRows: CoordinateRow[] = [];
 const emptySelection = new Set<string>();
 const patchTools = [ ['point', '点选'], ['box', '框选'], ['add', '新增 Patch'] ] as const;
@@ -178,6 +179,8 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const [locatedView, setLocatedView] = useState<{ home: CoordinateViewRequest; request: CoordinateViewRequest } | null>(null);
   const viewRequest = locatedView?.home === homeView ? locatedView.request : homeView;
   const [slide, setSlide] = useState<Resource | null>(initial?.slide ?? null);
+  const fileRequest = initial?.wsi ? initial.job?.request : undefined;
+  const [fileResult, setFileResult] = useState<{ operationId: string; ref?: SlideRef }>();
   const [slideControlsHost, setSlideControlsHost] = useState<HTMLDivElement | null>(null);
   const [exportTarget, setExportTarget] = useState<{ collection: CoordinateCollection; parentFields: string[] } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CoordinateCollection | null>(null);
@@ -206,20 +209,25 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const directorySlides = initial?.directorySlides;
   const scan = discovery.isFetchedAfterMount && discovery.isSuccess ? discovery.data : undefined;
   const awaitingScan = !!directorySlides && (!scan || scan.state === 'queued' || scan.state === 'running');
-  const resources = useQuery({ queryKey: ['coordinate-slides', wid, discovery.data?.registered],
-    queryFn: ({ signal }) => api.resources(wid, workspace.directory_source_id!, signal), enabled: !!workspace.directory_source_id && !awaitingScan, retry: false });
+  // Opening H5 registers the WSI asynchronously. A cached list may still name its previous version.
+  const awaitingInput = awaitingScan || (!!fileRequest && !fileResult);
+  const resources = useQuery({
+    queryKey: ['coordinate-slides', wid, discovery.data?.registered, ...(fileResult ? [fileResult.operationId] : [])],
+    queryFn: ({ signal }) => api.resources(wid, workspace.directory_source_id!, signal),
+    enabled: !!workspace.directory_source_id && !awaitingInput, retry: false,
+  });
   const slides = useMemo(() => {
-    if (directorySlides && (awaitingScan || !resources.isFetchedAfterMount || !resources.isSuccess)) return [];
+    if (awaitingInput || ((directorySlides || fileResult) && (!resources.isFetchedAfterMount || !resources.isSuccess))) return [];
     const failed = new Set(scan?.errors?.map(issue => issue.relative_locator));
     return resources.data?.items.filter(item => item.kind === 'slide' &&
       (!directorySlides || (directorySlides.has(item.relative_locator) && !failed.has(item.relative_locator)))) ?? [];
-  }, [directorySlides, awaitingScan, resources.data, resources.isFetchedAfterMount, resources.isSuccess, scan]);
+  }, [directorySlides, fileResult, awaitingInput, resources.data, resources.isFetchedAfterMount, resources.isSuccess, scan]);
   const slideMetadata = useQuery({
     queryKey: ['coordinate-slide-metadata', wid, slide?.source_id, slide?.slide_id, slide?.content_version],
     queryFn: async ({ signal }) => {
       const ref = slideRef(slide!);
       const resource = await api.slideMetadata(wid, ref, signal);
-      if (resource.source_id !== ref.source_id || resource.slide_id !== ref.slide_id || resource.content_version !== ref.content_version) {
+      if (!matchesSlide(resource, ref)) {
         throw new Error('切片信息与当前资源版本不一致。');
       }
       return resource;
@@ -248,9 +256,9 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     }
   }, [collections.data, collections.isFetching, collections.isSuccess, openedCollection, mode, initial]);
   useEffect(() => {
-    const first = slides.find(item => !initial?.wsi || item.relative_locator === initial.wsi);
+    const first = slides.find(item => fileResult?.ref ? matchesSlide(item, fileResult.ref) : !initial?.wsi || item.relative_locator === initial.wsi);
     if (!slide && first && resources.isSuccess && !resources.isFetching && !discovery.isFetching) setSlide(first);
-  }, [slides, resources.isFetching, resources.isSuccess, discovery.isFetching, slide, initial]);
+  }, [slides, resources.isFetching, resources.isSuccess, discovery.isFetching, slide, initial, fileResult]);
   useEffect(() => {
     if (mode !== 'patch' || !openedCollection) { initialized.current = null; return; }
     if (!rowsReady) return;
@@ -281,6 +289,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     await action.run(async () => {
       try {
         const result = await request();
+        if (request === fileRequest) { setFileResult(undefined); setSlide(null); }
         handled.current = null;
         setOperation(result);
       } catch (failure) {
@@ -288,7 +297,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
       }
     });
     submitLock.current = false;
-  }, [action.run]);
+  }, [action.run, fileRequest]);
   const openCollection = useCallback((id: string) => {
     // An explicit open starts a new selection even for the current collection.
     setOpenedCollection({ id }); setMode('patch'); setTool('point');
@@ -296,17 +305,22 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   useEffect(() => {
     if (!liveOperation || activeOperation(liveOperation) || handled.current === liveOperation.operation_id) return;
     handled.current = liveOperation.operation_id;
+    const result = liveOperation.result;
+    const first = result?.collection ?? result?.collections?.[0];
+    // A failed coordinate import can still have registered a readable WSI.
+    if (fileRequest && lastRequest === fileRequest) {
+      setFileResult({ operationId: liveOperation.operation_id, ref: first?.slide_ref });
+    }
     if (liveOperation.state === 'failed') {
       const reason = liveOperation.error || '操作失败，可重试';
       action.setError(lastRequest ? new OperationFailure(reason, lastRequest) : new Error(reason));
       return;
     }
     if (liveOperation.state === 'cancelled') { setNotice('操作已取消，未完成结果不会作为成功空集合显示。'); return; }
-    const result = liveOperation.result;
-    if (result?.collection || result?.collections?.length) {
-      const first = result.collection ?? result.collections![0];
+    if (first) {
       openCollection(first.collection_id); setSideTab('edit');
-      void refresh(); void client.invalidateQueries({ queryKey: ['coordinate-slides', wid] });
+      void refresh();
+      if (lastRequest !== fileRequest) void client.invalidateQueries({ queryKey: ['coordinate-slides', wid] });
     }
     if (result?.download_url) {
       if (result.download_url.startsWith('/api/v1/coordinate-operations/')) {
@@ -325,7 +339,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     if (result?.saved_path) { setNotice(`H5 已另存：${result.saved_path}${result.skipped_count ? `（明确跳过 ${result.skipped_count} 个异常行）` : ''}`); setExportTarget(null); }
     if (result?.collections?.length === 0 && !result.errors?.length) setNotice('清单中没有匹配的坐标文件。');
     void client.invalidateQueries({ queryKey: ['coordinate-collections', wid] });
-  }, [liveOperation, lastRequest, api.base, client, wid, refresh, openCollection]);
+  }, [liveOperation, lastRequest, fileRequest, api.base, client, wid, refresh, openCollection]);
   const failedRequest = action.error instanceof OperationFailure ? action.error.request : null;
   const focused = rows.find(row => row.patch_id === focus) ?? null;
   const hits = useMemo(() => matchingRows(rows, filter), [rows, filter]);

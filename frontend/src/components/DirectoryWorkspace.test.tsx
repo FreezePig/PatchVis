@@ -13,7 +13,7 @@ vi.mock('./CoordinateCanvas', () => ({ CoordinateCanvas: (props: CoordinateCanva
 
 const workspace = { workspace_id: 'w', state: 'ready', directory_source_id: 'source', name: '项目', directory: '/data' };
 const roots = [{ name: '项目', path: '/data' }];
-const slide = (name: string) => ({ kind: 'slide', source_id: 'source', slide_id: name, content_version: 'v', relative_locator: name, metadata: {} });
+const slide = (name: string) => ({ kind: 'slide', source_id: 'source', slide_id: name, content_version: 'v2', relative_locator: name, metadata: {} });
 const collection = (id: string) => ({ collection_id: id, name: id, slide_ref: slide(id === '之前' ? 'A.tif' : 'B.tif'), attrs: {}, warning_count: 0 });
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const click = (name: string | RegExp) => fireEvent.click(button(name));
@@ -24,13 +24,14 @@ beforeEach(() => { localStorage.clear(); requests.length = 0; });
 interface Fixtures {
   remote?: boolean; direct?: boolean; existing?: boolean; manifest?: boolean; forbidden?: boolean; duplicateNames?: boolean;
   h5Poll?: Promise<Response>;
+  getResources?: () => Response | Promise<Response>;
   directorySlides?: string[];
   registered?: string[];
   discovery?: () => Response;
 }
 
 function mount({ remote = false, direct = true, existing = false, manifest = false, forbidden = false, duplicateNames = false,
-  h5Poll, directorySlides = ['B.tif'], registered = ['A.tif', 'B.tif'], discovery }: Fixtures = {}) {
+  h5Poll, getResources, directorySlides = ['B.tif'], registered = ['A.tif', 'B.tif'], discovery }: Fixtures = {}) {
   const server = remote ? { server_id: 'remote', kind: 'remote' as const, service_id: 'owner', name: 'server211' } : LOCAL_SERVER;
   const bound = remote ? createApi('/api/v1/servers/remote/proxy') : api;
   const choose = vi.fn();
@@ -64,6 +65,7 @@ function mount({ remote = false, direct = true, existing = false, manifest = fal
       ...(manifest ? [{ name: 'patchvis.json', path: 'patchvis.json', kind: 'manifest' }] : []),
     ] });
     if (path.endsWith('/discovery')) return discovery?.() ?? json({ state: 'completed', registered: directorySlides.length });
+    if (path.endsWith('/resources') && !body && getResources) return getResources();
     if (path.endsWith('/resources')) return json(body ? slide(body.relative_locator) : { items: registered.map(slide) });
     if (path.endsWith('/metadata')) return json(slide(path.includes('/B.tif/') ? 'B.tif' : 'A.tif'));
     if (init.method === 'DELETE') return json({ deleted: collections.delete(decodeURIComponent(path.split('/').at(-1)!)) });
@@ -164,6 +166,40 @@ it('never falls back to an unrelated draft while H5 loading is pending or after 
   await screen.findByRole('heading', { name: 'B.tif' });
   click('图块模式');
   expect(screen.getByTestId('url')).not.toHaveTextContent('/slides/A.tif/');
+});
+
+it.each([true, false])('waits for the registered WSI version after a queued open, even if all H5 files fail (success=%s)', async success => {
+  let finish!: (response: Response) => void, publish!: () => void;
+  const h5Poll = new Promise<Response>(resolve => { finish = resolve; });
+  const refreshed = new Promise<void>(resolve => { publish = resolve; });
+  let completed = false;
+  const older = { ...slide('B.tif'), content_version: 'v1' };
+  const getResources = () => completed
+    ? refreshed.then(() => Response.json({ items: [slide('A.tif'), slide('B.tif')] }))
+    : Response.json({ items: success ? [slide('A.tif'), older] : [slide('A.tif')] });
+  mount({ existing: true, h5Poll, getResources });
+  await screen.findByRole('heading', { name: '之前' });
+  const dialog = await browse('打开文件');
+  fireEvent.click(await dialog.findByRole('radio', { name: /B.tif/ }));
+  fireEvent.click(dialog.getByRole('checkbox', { name: /A.h5/ }));
+  click('打开坐标集（1）');
+  await screen.findByRole('progressbar');
+  completed = true;
+  const result = success ? { collections: [collection('已选')] } : {
+    collections: [], errors: [{ path: 'A.h5', message: 'H5 结构错误' }],
+  };
+  finish(Response.json({ state: 'completed', operation_id: 'job', result }));
+  if (success) await screen.findByRole('heading', { name: '已选' });
+  else await screen.findByText(/H5 结构错误/);
+  await waitFor(() => expect(button('切片模式')).toBeEnabled());
+  click('切片模式');
+  expect(screen.getByTestId('url')).not.toHaveTextContent('/versions/v1/');
+  publish();
+  await screen.findByRole('heading', { name: 'B.tif' });
+  expect(screen.getByTestId('url')).toHaveTextContent('/slides/B.tif/versions/v2/');
+  const reads = requests.filter(request => request.path.endsWith('/metadata'));
+  expect(reads.length).toBeGreaterThan(0);
+  expect(reads.every(request => request.path.includes('/slides/B.tif/versions/v2/'))).toBe(true);
 });
 
 it('preserves H5 selections across folders and submits relative paths only to the chosen remote workspace', async () => {
