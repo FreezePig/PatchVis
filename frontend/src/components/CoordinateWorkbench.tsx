@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, errorMessage, imageBlob } from '../api/client';
 import { coordinateApi, type CoordinateCollection, type CoordinateOperation, type CoordinateRow, type SplitOptions } from '../api/coordinates';
@@ -44,15 +44,25 @@ export function CoordinateWorkbench({ server, chooseService }: { server: ServerP
   };
   const selectedWorkspace = workspaces.data?.items.find(item => item.workspace_id === wid);
   const supported = health.data?.capabilities.coordinate_collections === true;
+  const connectionError = <ErrorNotice error={health.error || workspaces.error} retry={() => { void health.refetch(); void workspaces.refetch(); }} />;
   return <div className="app-shell coordinate-app">
     <a className="skip-link" href="#main-content">跳到空间画布</a>
-    <header className="app-header"><div className="brand"><span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span><span>PatchVis<small>WSI 坐标工作台</small></span></div>
+    <header className="app-header">
+      <div className="brand"><span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span>PatchVis</div>
+      <div className="mode-switch" role="group" aria-label="浏览模式">
+        <button type="button" data-testid="mode-patch" aria-pressed={mode === 'patch'} disabled={busy} onClick={() => setMode('patch')}>图块模式</button>
+        <button type="button" data-testid="mode-slide" aria-pressed={mode === 'slide'} disabled={busy} onClick={() => setMode('slide')}>切片模式</button>
+      </div>
       <label className="workspace-picker"><span>工作区</span><select aria-label="选择工作区" data-testid="workspace-select" value={wid ?? ''} disabled={busy} onChange={e => { if (e.target.value === '__new__') setCreating(true); else selectWorkspace(e.target.value); }}><option value="" disabled>选择工作区</option><option value="__new__" disabled={!supported}>新建工作区</option>{workspaces.data?.items.filter(item => item.directory).map(item => <option key={item.workspace_id} value={item.workspace_id} disabled={item.state !== 'ready'}>{item.name}</option>)}</select></label>
-      <div className="header-actions"><div className="mode-switch" role="group" aria-label="浏览模式"><button type="button" data-testid="mode-patch" aria-pressed={mode === 'patch'} disabled={busy} onClick={() => setMode('patch')}>Patch mode</button><button type="button" data-testid="mode-slide" aria-pressed={mode === 'slide'} disabled={busy} onClick={() => setMode('slide')}>Slide mode</button></div><button type="button" className="connection-button" data-testid="service-button" onClick={chooseService} disabled={busy}><span className={`status-dot ${health.isSuccess ? 'connected' : ''}`} /><span>{server.name}</span><span>{health.isError ? '离线' : health.isSuccess ? '已连接' : '连接中'}</span></button></div>
+      <button type="button" className="connection-button" data-testid="service-button" onClick={chooseService} disabled={busy} title={server.name}>
+        <span className={`status-dot ${health.isSuccess ? 'connected' : ''}`} />
+        <span className="connected-service-name">{server.name}</span>
+        <span>{health.isError ? '离线' : health.isSuccess ? '已连接' : '连接中'}</span>
+      </button>
     </header>
-    <ErrorNotice error={health.error || workspaces.error} retry={() => { void health.refetch(); void workspaces.refetch(); }} />
+    {!(selectedWorkspace && supported) && connectionError}
     {health.isSuccess && !supported && <ErrorNotice error="当前服务尚不支持坐标编辑集合，请更新 PatchVis 后端后重新连接。" />}
-    {selectedWorkspace && supported ? <CoordinateWorkspace key={wid} workspace={selectedWorkspace} mode={mode} setMode={setMode} onBusy={setBusy}
+    {selectedWorkspace && supported ? <CoordinateWorkspace key={wid} workspace={selectedWorkspace} mode={mode} setMode={setMode} onBusy={setBusy} connectionError={connectionError}
       nativeSplit={health.data?.capabilities.native_coordinate_split === true} canDeleteCollections={health.data?.capabilities.coordinate_collection_delete === true}
       autoBatch={autoBatch === wid} batchConsumed={() => setAutoBatch(null)} /> : <main id="main-content" className="coordinate-welcome"><Empty title="打开 WSI 与坐标"><p>选择本地或远程 PatchVis 服务，创建目录工作区，然后选择 WSI + H5；也可以直接从 Slide 生成坐标。</p><button type="button" className="primary" disabled={!supported} onClick={() => setCreating(true)}>新建工作区</button></Empty></main>}
     {creating && <NewDirectoryWorkspace close={() => setCreating(false)} created={async result => {
@@ -63,7 +73,8 @@ export function CoordinateWorkbench({ server, chooseService }: { server: ServerP
   </div>;
 }
 
-function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, canDeleteCollections, autoBatch, batchConsumed }: {
+function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, canDeleteCollections, autoBatch, batchConsumed, connectionError }: {
+  connectionError: ReactNode;
   workspace: Workspace; mode: 'patch' | 'slide'; setMode: (mode: 'patch' | 'slide') => void; onBusy: (busy: boolean) => void;
   nativeSplit: boolean; canDeleteCollections: boolean; autoBatch: boolean; batchConsumed: () => void;
 }) {
@@ -280,6 +291,10 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const width = mode === 'patch' ? current?.width ?? 0 : slideInfo?.metadata.dimensions_l0?.[0] ?? 0;
   const height = mode === 'patch' ? current?.height ?? 0 : slideInfo?.metadata.dimensions_l0?.[1] ?? 0;
   const slideName = slideInfo?.display_name || slideInfo?.relative_locator;
+  const title = mode === 'patch' ? current?.name || '图块画布' : slideName || '切片浏览';
+  const subtitle = mode === 'patch'
+    ? `${rows.length} 个图块，已选 ${selected.size} · ${current?.slide_name || '请选择坐标集合'}`
+    : `${width} × ${height} level-0 px · ${slideInfo?.metadata.mpp_x ? `${slideInfo.metadata.mpp_x} µm/px` : '原生 MPP 未知'}`;
   const windowSize = Number(current?.attrs.window_size_level0) || 1;
   const activeTool = mode === 'slide' ? (tool === 'roi' ? 'roi' : 'point') : (tool === 'roi' ? 'point' : tool);
   const panelStyle = {
@@ -298,7 +313,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
         <button type="button" className="primary" disabled={busy} onClick={() => { setOperation(null); action.setError(null); setOpening(true); }}>{mode === 'slide' ? '打开 WSI' : '打开 WSI / H5'}</button>
         {mode === 'patch' && <>
           <button type="button" disabled={busy} onClick={() => { void start(() => ca.batch(wid, batchPolicy), '读取批量清单'); }}>重读批量清单</button>
-          <label className="small" title="重读批量清单时，处理窗口超出 WSI 边界的 H5 坐标。">H5 越界坐标
+          <label title="重读批量清单时，处理窗口超出 WSI 边界的 H5 坐标。">H5 越界坐标
             <select aria-label="批量导入时的 H5 越界坐标处理" value={batchPolicy} disabled={busy} onChange={e => setBatchPolicy(e.target.value as 'skip' | 'keep')}>
               <option value="skip">告警并跳过</option><option value="keep">保留待处理</option>
             </select>
@@ -338,48 +353,57 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
       </>}
     </aside>
     <section className="coordinate-center" aria-label="空间画布">
-      <div className="coordinate-heading">
-        <h1>{mode === 'patch' ? current?.name || 'Patch 空间画布' : slideName || 'Slide 浏览'}</h1>
-        <p className="small muted">{mode === 'patch'
-          ? `${rows.length} 个当前 Patch，已选 ${selected.size}，${current?.slide_name || '请选择坐标集合'}`
-          : `${width} × ${height} level-0 px，${slideInfo?.metadata.mpp_x ? `${slideInfo.metadata.mpp_x} µm/px` : '原生 MPP 未知'}`}</p>
-      </div>
-      <ErrorNotice error={action.error || detail.error || rowsQuery.error || poll.error} retry={() => { if (poll.error) void poll.refetch(); else if (lastRequest && liveOperation?.state === 'failed') void start(lastRequest, operationLabel); else void refresh(); }} />
-      {notice && <p className="coordinate-notice" role="status">{notice}</p>}
-      {liveOperation && liveOperation.state !== 'completed' && <div className="coordinate-progress" role="status"><span>{operationLabel} · {{ queued: '排队', running: '进行中', completed: '完成', failed: '失败', cancelled: '已取消' }[liveOperation.state]} · {activeOperation(liveOperation) && liveOperation.phase === 'tissue' ? '识别组织前景' : `${liveOperation.processed}${liveOperation.total !== null ? ` / ${liveOperation.total}` : ''}`}</span>{activeOperation(liveOperation) && <><progress max={Math.max(1, liveOperation.total ?? liveOperation.processed)} value={liveOperation.processed} /><button type="button" onClick={() => { void action.run(async () => { await ca.cancel(liveOperation.operation_id); await poll.refetch(); }); }}>取消操作</button></>}{liveOperation.state === 'failed' && lastRequest && <button type="button" disabled={busy} onClick={() => { void start(lastRequest, operationLabel); }}>重试</button>}</div>}
-      {!!liveOperation?.result?.errors?.length && <details className="coordinate-warning" open><summary>{liveOperation.result.errors.length} 个文件问题；成功文件已分别打开</summary><ul>{liveOperation.result.errors.map((item, index) => <li key={index}>{item.path}：{item.message}</li>)}</ul></details>}
-      {mode === 'patch' && current && rowsReady && !rows.length && <p className="coordinate-notice">{current.source_count === 0 ? current.source_h5 ? '源 H5 是合法空集。' : '切分结果为空（未生成 Patch），可调整范围或组织阈值后重试。' : current.skipped_count === current.source_count ? '所有源行均因异常被明确跳过，当前为空集（有告警）。' : '当前草稿为空，可在画布新增或撤销删除。'}</p>}
-      <div className="coordinate-canvas-host">
-        <Suspense fallback={<p role="status">读取空间画布…</p>}>
-          <CoordinateCanvas
-            url={activeRef ? ca.slideUrl(wid, activeRef) : null}
-            overviewUrl={activeRef ? ca.thumbnailUrl(wid, activeRef) : undefined}
-            slideControls={mode === 'slide' ? {
-              host: slideControlsHost,
-              name: slideName || '尚未选择切片',
-              metadata: slideMetadata.data?.metadata,
-              metadataLoading: !!slide && slideMetadata.isPending,
-              metadataError: slideMetadata.error ? errorMessage(slideMetadata.error) : null,
-              retryMetadata: () => { void slideMetadata.refetch(); },
-            } : undefined}
-            width={width} height={height} rows={mode === 'patch' ? rows : emptyRows} windowSize={windowSize}
-            selected={mode === 'patch' ? selected : emptySelection} focus={mode === 'patch' ? focus : null} viewRequest={viewRequest}
-            unselectedMode={unselectedMode} unselectedAlpha={unselectedAlpha}
-            backgroundMode={mode === 'patch' ? backgroundMode : 'alpha'} backgroundAlpha={mode === 'patch' ? backgroundAlpha : 1}
-            tool={activeTool} multiSelect={mode === 'patch' && multiSelect} disabled={busy} roi={mode === 'slide' ? roi : null}
-            onPick={pick} onBox={(ids, additive) => setSelection(new Set(additive ? [...selected, ...ids] : ids))}
-            onAdd={(x, y) => {
-              if (!canEdit || !cid) return;
-              void action.run(async () => {
-                const row = await ca.add(wid, cid, x, y);
-                await refresh();
-                setSelected(new Set([row.patch_id])); setFocus(row.patch_id);
-              });
-            }}
-            onRoi={rect => { setRoi(rect); setTool('point'); }}
-          />
-        </Suspense>
-      </div>
+      <Suspense fallback={<p role="status">读取空间画布…</p>}>
+        <CoordinateCanvas
+          heading={<div className="coordinate-heading"><h1 title={title}>{title}</h1><p title={subtitle}>{subtitle}</p></div>}
+          url={activeRef ? ca.slideUrl(wid, activeRef) : null}
+          overviewUrl={activeRef ? ca.thumbnailUrl(wid, activeRef) : undefined}
+          slideControls={mode === 'slide' ? {
+            host: slideControlsHost,
+            name: slideName || '尚未选择切片',
+            metadata: slideMetadata.data?.metadata,
+            metadataLoading: !!slide && slideMetadata.isPending,
+            metadataError: slideMetadata.error ? errorMessage(slideMetadata.error) : null,
+            retryMetadata: () => { void slideMetadata.refetch(); },
+          } : undefined}
+          width={width} height={height} rows={mode === 'patch' ? rows : emptyRows} windowSize={windowSize}
+          selected={mode === 'patch' ? selected : emptySelection} focus={mode === 'patch' ? focus : null} viewRequest={viewRequest}
+          unselectedMode={unselectedMode} unselectedAlpha={unselectedAlpha}
+          backgroundMode={mode === 'patch' ? backgroundMode : 'alpha'} backgroundAlpha={mode === 'patch' ? backgroundAlpha : 1}
+          tool={activeTool} multiSelect={mode === 'patch' && multiSelect} disabled={busy} roi={mode === 'slide' ? roi : null}
+          onPick={pick} onBox={(ids, additive) => setSelection(new Set(additive ? [...selected, ...ids] : ids))}
+          onAdd={(x, y) => {
+            if (!canEdit || !cid) return;
+            void action.run(async () => {
+              const row = await ca.add(wid, cid, x, y);
+              await refresh();
+              setSelected(new Set([row.patch_id])); setFocus(row.patch_id);
+            });
+          }}
+          onRoi={rect => { setRoi(rect); setTool('point'); }}
+        >
+          {connectionError}
+          <ErrorNotice error={action.error || detail.error || rowsQuery.error || poll.error} retry={() => {
+            if (poll.error) void poll.refetch();
+            else if (lastRequest && liveOperation?.state === 'failed') void start(lastRequest, operationLabel);
+            else void refresh();
+          }} />
+          {notice && <div className="coordinate-notice"><p role="status">{notice}</p>
+            <button type="button" aria-label="关闭通知" onClick={() => setNotice('')}>×</button>
+          </div>}
+          {liveOperation && activeOperation(liveOperation) && <div className="coordinate-progress" role="status">
+            <span>{operationLabel} · {liveOperation.state === 'queued' ? '排队' : '进行中'} · {liveOperation.phase === 'tissue'
+              ? '识别组织前景' : `${liveOperation.processed}${liveOperation.total !== null ? ` / ${liveOperation.total}` : ''}`}</span>
+            <progress max={Math.max(1, liveOperation.total ?? liveOperation.processed)} value={liveOperation.processed} />
+            <button type="button" onClick={cancelOperation}>取消操作</button>
+          </div>}
+          {!!liveOperation?.result?.errors?.length && <details className="coordinate-warning" open>
+            <summary>{liveOperation.result.errors.length} 个文件问题；成功文件已分别打开</summary>
+            <ul>{liveOperation.result.errors.map((item, index) => <li key={index}>{item.path}：{item.message}</li>)}</ul>
+          </details>}
+          {mode === 'patch' && current && rowsReady && !rows.length && <p className="coordinate-notice">{current.source_count === 0 ? current.source_h5 ? '源 H5 是合法空集。' : '切分结果为空（未生成 Patch），可调整范围或组织阈值后重试。' : current.skipped_count === current.source_count ? '所有源行均因异常被明确跳过，当前为空集（有告警）。' : '当前草稿为空，可在画布新增或撤销删除。'}</p>}
+        </CoordinateCanvas>
+      </Suspense>
     </section>
     <CoordinatePanelHandle side="right" panelId={rightId} width={rightWidth} onWidth={setRightWidth} />
     <aside id={rightId} className="coordinate-details" aria-label={mode === 'patch' ? 'Patch 操作侧栏' : 'Slide 切分参数'} hidden={rightWidth === 0}>
@@ -399,7 +423,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
           aria-labelledby={`${rightId}-edit-tab`} hidden={sideTab !== 'edit'}>
           {current ? <>
             <section className="coordinate-editor-group" aria-label="画布工具">
-              <h2>选择与编辑</h2>
+              <div className="coordinate-group-heading"><h2>选择与编辑</h2><span>已选 {selected.size}</span></div>
               <div className="coordinate-edit-tools">
                 {patchTools.map(([value, label]) => <button type="button" key={value} aria-pressed={activeTool === value}
                   disabled={!canEdit} onClick={() => setTool(value)}>{label}</button>)}
@@ -407,13 +431,14 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
                   onClick={() => setMultiSelect(value => !value)}>多选</button>
               </div>
               <div className="coordinate-selection-tools">
-                <button type="button" className="danger-button" disabled={!canEdit || !selected.size} onClick={remove}>删除所选（{selected.size}）</button>
+                <button type="button" className="danger-button" aria-label={`删除所选（${selected.size}）`} disabled={!canEdit || !selected.size} onClick={remove}>删除所选</button>
                 <button type="button" disabled={!canEdit || !current.undo_available} onClick={() => { void action.run(async () => { await ca.undo(wid, cid!); await refresh(); }); }}>撤销</button>
                 <button type="button" className="primary" disabled={!canEdit} onClick={() => showExport(current)}>导出 H5</button>
                 <button type="button" disabled={busy} onClick={() => { void refresh(); }}>刷新集合</button>
               </div>
             </section>
             <section className="coordinate-editor-group" aria-label="筛选 Patch">
+              <div className="coordinate-group-heading"><h2>筛选</h2><span>匹配 {hits.length}</span></div>
               <form className="coordinate-filters" onSubmit={submit(() => { setFilter(draft); setSelection(new Set(matchingRows(rows, draft).map(row => row.patch_id)), true); setRowPage(0); })}>
                 <input aria-label="搜索 ID 与 metadata" placeholder="搜索 ID 与 metadata" value={draft.search} disabled={!rowsReady || busy} onChange={e => setDraft(previous => ({ ...previous, search: e.target.value }))} />
                 <details className="coordinate-field-filter">
@@ -426,7 +451,6 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
                   <button type="button" disabled={busy} onClick={() => { setFilter(emptyCoordinateFilter); setDraft(emptyCoordinateFilter); }}>清除条件</button>
                 </div>
               </form>
-              <p className="small muted">筛选范围 {hits.length}，已选 {selected.size}</p>
               <div className="coordinate-selection-tools">
                 <button type="button" disabled={!rowsReady || busy} onClick={() => setSelection(new Set(hits.map(row => row.patch_id)))}>全选筛选结果</button>
                 <button type="button" disabled={!rowsReady || busy} onClick={() => setSelection(new Set(hits.filter(row => !selected.has(row.patch_id)).map(row => row.patch_id)))}>反选</button>
@@ -434,15 +458,15 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
                 <button type="button" disabled={!focus || busy} onClick={() => { if (focus) locatePatch(focus); }}>定位焦点</button>
               </div>
             </section>
-            <section className="coordinate-editor-group" aria-label="图层显示">
-              <h2>图层显示</h2>
+            <details className="coordinate-layer-settings">
+              <summary>图层显示</summary>
               <div className="coordinate-layers">
                 <label>未选中 Patch<select aria-label="未选中 Patch 显示" value={unselectedMode} onChange={e => setUnselectedMode(e.target.value as typeof unselectedMode)}><option value="hidden">隐藏</option><option value="alpha">调整透明度</option><option value="full">完全显示</option></select></label>
                 <label>不透明度 {Math.round(unselectedAlpha * 100)}%<input aria-label="未选中 Patch 不透明度" type="range" min="0" max="1" step="0.01" disabled={unselectedMode !== 'alpha'} value={unselectedAlpha} onChange={e => setUnselectedAlpha(Number(e.target.value))} /></label>
                 <label>非 H5 背景<select aria-label="非 H5 背景显示" value={backgroundMode} onChange={e => setBackgroundMode(e.target.value as typeof backgroundMode)}><option value="hidden">不显示</option><option value="alpha">调整透明度</option><option value="checker">棋盘格</option></select></label>
                 <label>不透明度 {Math.round(backgroundAlpha * 100)}%<input aria-label="非 H5 背景不透明度" type="range" min="0" max="1" step="0.01" disabled={backgroundMode !== 'alpha'} value={backgroundAlpha} onChange={e => setBackgroundAlpha(Number(e.target.value))} /></label>
               </div>
-            </section>
+            </details>
             {current.warning_count > 0 && <details className="coordinate-warning"><summary>源 {current.source_count} 行，跳过 {current.skipped_count} 行，异常 {current.warning_count} 行</summary><p>当前草稿 {current.count} 行。异常坐标保持原值，保留的异常行不能完整取图。</p><ul>{current.warnings.map((warning, index) => <li key={index}>ID {warning.patch_id}：{warning.reason}</li>)}</ul></details>}
             {rowsQuery.isFetching && <p className="small" role="status">读取坐标…</p>}
             <div className="coordinate-row-navigation">

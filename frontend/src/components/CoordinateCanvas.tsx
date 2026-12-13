@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import OpenSeadragon from 'openseadragon';
 import { errorMessage, imageBlob } from '../api/client';
@@ -28,6 +28,8 @@ interface SlideControlsPlacement {
 export type CoordinateViewRequest = { kind: 'home' } | { kind: 'focus'; patchId: string };
 
 export interface CoordinateCanvasProps {
+  heading?: ReactNode;
+  children?: ReactNode;
   url: string | null;
   width: number;
   height: number;
@@ -664,14 +666,13 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
   const feedback = viewFeedback?.key === viewerKey ? viewFeedback : null;
   const currentZoom = opened ? imageZoom : null;
   const selectionText = `已选 ${selectedCount} / ${rows.length} 个 Patch${warningCount ? `；${warningCount} 个异常窗口，使用虚线警告边框` : ''}${focused ? `；焦点 ${describeCoordinate(focused, windowSize)}` : ''}`;
-  return <section className="coordinate-canvas" aria-label="WSI 坐标画布" style={{ position: 'relative', width: '100%', height: '100%', minHeight: 300, overflow: 'hidden', background: '#18222c' }}>
+  return <section className="coordinate-canvas" aria-label="WSI 坐标画布">
     {slideControls?.host && createPortal(<SlideControls key={viewerKey}
       name={slideControls.name} opened={opened} hasSlide={!!url} paused={paused} clearingCache={clearingCache}
       power={power} manual={manual !== null} magnification={power && currentZoom !== null ? power * currentZoom : null}
       pyramid={{ levels: nativeLevels ?? [], imageZoom: currentZoom, zoomTo }}
       metadataLoading={slideControls.metadataLoading} metadataError={slideControls.metadataError} retryMetadata={slideControls.retryMetadata}
       actionMessage={feedback?.message ?? null} actionError={feedback?.error ?? null}
-      zoom={zoom} fit={() => viewer.current?.viewport.goHome()}
       setMagnification={value => { if (power) zoomTo(imageZoomForMagnification(value, power)); }}
       calibrate={value => setManualPower(value !== null ? { key: viewerKey, value } : null)}
       clearView={() => { pauseView(); setViewFeedback({ key: viewerKey, message: '当前视图已清空，点击“重新加载”继续浏览。' }); }}
@@ -681,28 +682,36 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
         setAttempt(value => value + 1);
       }} />,
     slideControls.host)}
-    <div className="coordinate-viewer" data-testid="coordinate-viewer" data-ready={ready ? 'true' : 'false'} data-tool={tool} ref={host}
-      tabIndex={url && !paused ? 0 : -1} role="region"
-      aria-label={browsing ? 'WSI 图像，拖动平移，滚轮缩放' : 'WSI 图像与 Patch 坐标，方向键按源行导航，Home 和 End 跳至首末项'}
-      aria-describedby={browsing ? undefined : `${statusId}${hoveredEntry ? ` ${tooltipId}` : ''}`} aria-busy={!!loading} onKeyDownCapture={navigate}
-      style={{ position: 'absolute', inset: 0, cursor: slidePan ? 'grab' : tool === 'point' || disabled ? 'default' : 'crosshair' }} />
-    <canvas className="coordinate-overlay" ref={canvas} aria-hidden="true" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
-    {url && !paused && <div className="coordinate-viewer-controls viewer-tools" role="group" aria-label="WSI 缩放控制" style={{ position: 'absolute', top: 12, left: 12, display: 'flex', gap: 4, zIndex: 3 }}>
-      <button type="button" aria-label="缩小 WSI" title="缩小" disabled={!opened} onClick={() => zoom(0.5)}>−</button>
-      <button type="button" aria-label="放大 WSI" title="放大" disabled={!opened} onClick={() => zoom(2)}>+</button>
-      <button type="button" aria-label="适应完整 WSI" disabled={!opened} onClick={() => viewer.current?.viewport.goHome()}>适应全片</button>
-    </div>}
-    {(!url || paused) && <div className="coordinate-empty" role="status" style={{ position: 'absolute', inset: 0, display: 'grid', placeContent: 'center', color: '#ffffff' }}>
-      {paused ? '当前视图已清空' : browsing ? '请选择 WSI' : '请选择 WSI 或坐标集合'}
-    </div>}
-    {error && !paused && <div className="coordinate-error" role="alert" style={{ position: 'absolute', top: 60, left: 12, right: 12, background: '#fff3e9', padding: 12, color: '#702d25' }}>
-      <span>{error}</span> <button type="button" onClick={() => setAttempt(value => value + 1)}>重试 WSI</button>
-    </div>}
-    {loading && url && !paused && <div className="coordinate-loading viewer-loading" role="status" aria-label="WSI 图像加载状态" style={{ top: 56, bottom: 'auto', zIndex: 3 }}>{loading}</div>}
-    {!browsing && <p className="coordinate-canvas-status" id={statusId} role="status" aria-live="polite">{selectionText}</p>}
-    {(interaction || hoveredEntry) && <div className="coordinate-canvas-feedback">
-      {interaction && <p role="status">{interaction}</p>}
-      {hoveredEntry && <p id={tooltipId} role="tooltip">{describeCoordinate(hoveredEntry, windowSize)}</p>}
-    </div>}
+    <div className="coordinate-toolbar">
+      {props.heading}
+      {url && !paused && <div className="coordinate-viewer-controls" role="group" aria-label="WSI 缩放控制">
+        <button type="button" aria-label="缩小 WSI" title="缩小" disabled={!opened} onClick={() => zoom(0.5)}>−</button>
+        <button type="button" aria-label="放大 WSI" title="放大" disabled={!opened} onClick={() => zoom(2)}>+</button>
+        <button type="button" disabled={!opened} onClick={() => viewer.current?.viewport.goHome()}>适应全片</button>
+      </div>}
+    </div>
+    <div className="coordinate-stage">
+      <div className="coordinate-viewer" data-testid="coordinate-viewer" data-ready={ready ? 'true' : 'false'} data-tool={tool} ref={host}
+        tabIndex={url && !paused ? 0 : -1} role="region"
+        aria-label={browsing ? 'WSI 图像，拖动平移，滚轮缩放' : 'WSI 图像与 Patch 坐标，方向键按源行导航，Home 和 End 跳至首末项'}
+        aria-describedby={browsing ? undefined : `${statusId}${hoveredEntry ? ` ${tooltipId}` : ''}`} aria-busy={!!loading} onKeyDownCapture={navigate}
+        style={{ cursor: slidePan ? 'grab' : tool === 'point' || disabled ? 'default' : 'crosshair' }} />
+      <canvas className="coordinate-overlay" ref={canvas} aria-hidden="true" />
+      {(!url || paused) && <div className="coordinate-empty" role="status">
+        {paused ? '当前视图已清空' : browsing ? '请选择 WSI' : '请选择 WSI 或坐标集合'}
+      </div>}
+      <div className="coordinate-messages">
+        {props.children}
+        {error && !paused && <div className="error-notice" role="alert">
+          <span>{error}</span><button type="button" onClick={() => setAttempt(value => value + 1)}>重试 WSI</button>
+        </div>}
+        {loading && url && !paused && <div className="coordinate-loading" role="status" aria-label="WSI 图像加载状态">{loading}</div>}
+      </div>
+      {!browsing && <p className="coordinate-canvas-status" id={statusId} role="status" aria-live="polite">{selectionText}</p>}
+      {(interaction || hoveredEntry) && <div className="coordinate-canvas-feedback">
+        {interaction && <p role="status">{interaction}</p>}
+        {hoveredEntry && <p id={tooltipId} role="tooltip">{describeCoordinate(hoveredEntry, windowSize)}</p>}
+      </div>}
+    </div>
   </section>;
 }

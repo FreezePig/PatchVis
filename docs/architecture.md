@@ -1,6 +1,6 @@
 # PatchVis 核心架构与代码结构
 
-PatchVis 是全切片图像（WSI）和坐标 H5 的浏览编辑工作台。Slide mode 浏览 WSI，并可从全片或 ROI 生成坐标。Patch mode 在同一张 WSI 上浏览、筛选和编辑坐标集合，再按需导出 H5。
+PatchVis 是全切片图像（WSI）和坐标 H5 的浏览编辑工作台。切片模式浏览 WSI，并可从全片或 ROI 生成坐标。图块模式在同一张 WSI 上浏览、筛选和编辑坐标集合，再按需导出 H5。
 
 ## 运行架构
 
@@ -40,7 +40,7 @@ flowchart LR
 | [`frontend/src/main.tsx`](../frontend/src/main.tsx) 与 [`App.tsx`](../frontend/src/App.tsx) | 挂载 React 和查询客户端，进入 `ServiceShell` 与 `CoordinateWorkbench`。 |
 | [`frontend/src/components/`](../frontend/src/components/) | 服务选择、目录入口、工作台、输入输出表单、画布、小地图和 Slide 控制。`CoordinateWorkbench` 管理当前集合、选择及操作轮询，`CoordinateCanvas` 负责视口、手势和绘制。 |
 | [`frontend/src/api/`](../frontend/src/api/)、[`state/`](../frontend/src/state/) 与 [`rendering/`](../frontend/src/rendering/) | API 类型和访问、行筛选与统一选中态、坐标叠加、遮罩及按视口挑选待绘制的图块。 |
-| [`backend/tests/`](../backend/tests/)、[`frontend/src/`](../frontend/src/) 与 [`frontend/e2e/`](../frontend/e2e/) | 后端 pytest、前端同目录的 Vitest 用例，以及历史浏览器规格。验证范围见 [测试说明](testing.md)。 |
+| [`backend/tests/`](../backend/tests/)、[`frontend/src/`](../frontend/src/) 与 [`frontend/e2e/`](../frontend/e2e/) | 后端 pytest、前端同目录的 Vitest 用例，坐标工作台布局回归及历史浏览器规格。验证范围见 [测试说明](testing.md)。 |
 | [`scripts/`](../scripts/) 与 [`examples/`](../examples/) | 环境初始化、合成输入、回归及性能工具。配对清单和兼容接口样例见 [示例索引](../examples/README.md)。 |
 
 ## 兼容路径

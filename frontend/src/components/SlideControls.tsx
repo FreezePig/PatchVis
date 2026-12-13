@@ -6,7 +6,8 @@ import { ErrorNotice } from './shared';
 interface Props {
   name: string; power: number | null; manual: boolean; magnification: number | null; opened: boolean;
   metadataLoading: boolean; metadataError: string | null;
-  zoom: (factor: number) => void; fit: () => void; setMagnification: (value: number) => void;
+  zoom?: (factor: number) => void; fit?: () => void;
+  setMagnification: (value: number) => void;
   calibrate: (value: number | null) => void; retryMetadata: () => void;
   hasSlide: boolean; paused: boolean; clearingCache: boolean;
   actionMessage: string | null; actionError: string | null;
@@ -33,7 +34,7 @@ export function SlideControls({ name, power, manual, magnification, opened, meta
     <p className="current-slide-name" title={name} data-testid="current-slide-name">{name}</p>
     <div className="magnification-heading"><span>{relative ? '当前缩放' : '当前倍率'}</span>{power && magnification !== null && magnification > power * 1.01 && <span className="digital-zoom-label">数字放大</span>}</div>
     <output className="magnification-display" data-testid="slide-magnification" data-value={displayValue ?? ''} aria-label={relative ? '当前相对原图缩放' : '当前放大倍数'} aria-live="off"><strong>{displayValue === null ? '—' : formatMagnification(displayValue)}</strong><span>{relative ? '%' : '×'}</span></output>
-    <div className="viewer-tools"><button type="button" aria-label="缩小 slide" disabled={!opened} onClick={() => zoom(.67)}>−</button><button type="button" aria-label="放大 slide" disabled={!opened} onClick={() => zoom(1.5)}>＋</button><button type="button" disabled={!opened} onClick={fit}>适应窗口</button></div>
+    {zoom && fit && <div className="viewer-tools"><button type="button" aria-label="缩小 slide" disabled={!opened} onClick={() => zoom(.67)}>−</button><button type="button" aria-label="放大 slide" disabled={!opened} onClick={() => zoom(1.5)}>＋</button><button type="button" disabled={!opened} onClick={fit}>适应窗口</button></div>}
     {pyramid && levels.length > 0 ? <div className="magnification-presets magnification-levels" role="group" aria-label="浏览原生金字塔层">
       {levels.map(({ level, ratio, scale_x, scale_y }) => {
         const downsample = scale_x === scale_y ? formatMagnification(scale_x) : `${formatMagnification(scale_x)} / ${formatMagnification(scale_y)}`;

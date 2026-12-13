@@ -117,13 +117,19 @@ describe('CoordinateCanvas viewer lifecycle and interaction contract', () => {
     act(() => instance.emit('update-viewport'));
     expect(level).toHaveAttribute('aria-pressed', 'true');
     expect(within(host).getByTestId('slide-magnification')).toHaveTextContent(objective ? '16×' : '40%');
-    fireEvent.click(within(host).getByRole('button', { name: '适应窗口' }));
+    expect(within(host).queryByRole('button', { name: /适应|放大 slide|缩小 slide/ })).toBeNull();
+    const zoom = within(screen.getByRole('group', { name: 'WSI 缩放控制' }));
+    fireEvent.click(zoom.getByRole('button', { name: '放大 WSI' }));
+    fireEvent.click(zoom.getByRole('button', { name: '缩小 WSI' }));
+    expect(instance.viewport.zoomBy.mock.calls).toEqual([[2], [.5]]);
+    fireEvent.click(zoom.getByRole('button', { name: '适应全片' }));
     expect(instance.viewport.goHome).toHaveBeenCalledTimes(2);
 
     view.rerender(<CoordinateCanvas {...props} tool="roi" />);
     expect(instance.gestures.mouse.dragToPan).toBe(false);
     view.rerender(<CoordinateCanvas {...props} slideControls={undefined} />);
     expect(osd.create).toHaveBeenCalledOnce();
+    expect(screen.getAllByRole('button', { name: /适应/ })).toHaveLength(1);
     expect(within(host).queryByRole('group', { name: '浏览原生金字塔层' })).toBeNull();
     expect(instance.viewport.minZoomLevel).toBe(0);
   });

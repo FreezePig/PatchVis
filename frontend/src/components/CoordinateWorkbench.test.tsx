@@ -12,7 +12,7 @@ import type { CoordinateCanvasProps } from './CoordinateCanvas';
 const canvas = vi.hoisted(() => ({ props: null as unknown as CoordinateCanvasProps }));
 vi.mock('./CoordinateCanvas', () => ({ CoordinateCanvas: (props: CoordinateCanvasProps) => {
   canvas.props = props;
-  return <div data-testid="mock-coordinate-canvas" className="coordinate-viewer" tabIndex={0} />;
+  return <>{props.heading}{props.children}<div data-testid="mock-coordinate-canvas" className="coordinate-viewer" tabIndex={0} /></>;
 } }));
 
 const editTab = () => screen.getByRole('tab', { name: '编辑栏' });
@@ -141,7 +141,7 @@ describe('coordinate workbench core selection and edit flow', () => {
   it('batch delete uses the actual selected IDs and Undo restores them', async () => {
     mount(); await ready();
     pick('2'); pick('10', true);
-    fireEvent.click(screen.getByText('删除所选（2）'));
+    fireEvent.click(screen.getByRole('button', { name: '删除所选（2）' }));
     fireEvent.click(screen.getByText('确认删除 2 个'));
     await waitFor(() => expect(canvas.props.focus).toBe('9007199254740997'));
     const deletion = fetcher.mock.calls.find(([path]) => String(path).endsWith('/delete'))!;
@@ -197,7 +197,7 @@ describe('coordinate workbench core selection and edit flow', () => {
     expect(canvas.props.viewRequest).toBe(openingView);
     fireEvent.click(screen.getByRole('button', { name: '定位焦点' }));
     expect(canvas.props.viewRequest).toEqual({ kind: 'focus', patchId: '10' });
-    fireEvent.click(screen.getByRole('button', { name: 'Slide mode' }));
+    fireEvent.click(screen.getByRole('button', { name: '切片模式' }));
     expect(canvas.props.viewRequest).toBeNull();
     expect(await sidebar.findByRole('button', { name: 'B.tif' })).toBeVisible();
     expect(sidebar.queryByRole('heading', { name: '坐标集合' })).toBeNull();
@@ -206,7 +206,7 @@ describe('coordinate workbench core selection and edit flow', () => {
     expect(sidebar.queryByLabelText('批量导入时的 H5 越界坐标处理')).toBeNull();
     expect(sidebar.getByRole('button', { name: '打开 WSI' })).toBeVisible();
     expect(canvas.props.slideControls?.host?.parentElement).toBe(screen.getByTestId('workspace-sidebar'));
-    fireEvent.click(screen.getByRole('button', { name: 'Patch mode' }));
+    fireEvent.click(screen.getByRole('button', { name: '图块模式' }));
     await waitFor(() => expect(canvas.props.selected).toEqual(new Set(originalRows.map(row => row.patch_id))));
     expect(canvas.props.viewRequest).toEqual({ kind: 'home' });
     expect(canvas.props.viewRequest).not.toBe(openingView);
@@ -218,11 +218,11 @@ describe('coordinate workbench core selection and edit flow', () => {
     const viewer = screen.getByTestId('mock-coordinate-canvas');
     fireEvent.click(screen.getByRole('button', { name: '收起左侧栏' }));
     expect(sidebar).not.toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Slide mode' }));
+    fireEvent.click(screen.getByRole('button', { name: '切片模式' }));
     expect(sidebar).toBeVisible();
     expect(await within(sidebar).findByRole('button', { name: 'A.tif' })).toBeVisible();
     expect(within(sidebar).getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)).toEqual(['WSI']);
-    fireEvent.click(screen.getByRole('button', { name: 'Patch mode' }));
+    fireEvent.click(screen.getByRole('button', { name: '图块模式' }));
     expect(sidebar).not.toBeVisible();
     expect(screen.getByTestId('mock-coordinate-canvas')).toBe(viewer);
   });
@@ -243,9 +243,9 @@ describe('coordinate workbench core selection and edit flow', () => {
     const client = mount();
     await screen.findByText('尚无坐标集合。打开 H5，或从 Slide 切分。');
     await waitFor(() => expect(client.getQueryData(['coordinate-slides', 'workspace', 1])).toBeDefined());
-    expect(screen.getByRole('button', { name: 'Patch mode' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '图块模式' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByRole('heading', { name: 'WSI' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Slide mode' }));
+    fireEvent.click(screen.getByRole('button', { name: '切片模式' }));
     expect(await screen.findByRole('button', { name: 'A.tif' })).toBeVisible();
   });
   it('lets keyboard users open a collection from its inline actions', async () => {
@@ -299,13 +299,13 @@ describe('coordinate workbench core selection and edit flow', () => {
   it('loads browse metadata even if the service cannot split by native layer', async () => {
     nativeSplit = false;
     mount(); await ready();
-    fireEvent.click(screen.getByRole('button', { name: 'Slide mode' }));
+    fireEvent.click(screen.getByRole('button', { name: '切片模式' }));
     await waitFor(() => expect(canvas.props.slideControls?.metadata?.native_levels?.map(level => level.level)).toEqual([0]));
     expect(screen.getByRole('heading', { name: '需要更新后端' })).toBeVisible();
   });
   it('reloads versioned native levels for each slide and clears the previous level choice', async () => {
     mount(); await ready();
-    fireEvent.click(screen.getByRole('button', { name: 'Slide mode' }));
+    fireEvent.click(screen.getByRole('button', { name: '切片模式' }));
     const menu = await screen.findByRole('combobox', { name: '原生金字塔层' });
     expect(within(menu).getAllByRole('option')).toHaveLength(2); // Placeholder and Level 0.
     expect(canvas.props.slideControls?.metadata?.native_levels?.map(level => level.level)).toEqual([0]);

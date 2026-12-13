@@ -1,6 +1,6 @@
 # 测试环境与复现
 
-当前坐标工作流由后端集成测试和前端组件测试覆盖。浏览器验收的已有记录与默认 Playwright 入口见下文。
+当前坐标工作流由后端集成测试、前端组件测试和浏览器布局回归覆盖。浏览器验收的已有记录与默认 Playwright 入口见下文。
 
 | 层 | 工具/入口 | 检查对象 |
 |---|---|---|
@@ -16,6 +16,12 @@ Python 使用项目 `.venv`，Node 使用 `frontend/node_modules`；锁文件固
 远程契约测试启动两套独立 TestClient/数据库，通过 MockTransport 转发到真实 provider 路由；它允许可控断网、认证、提供方身份变化等故障注入，不能据此声称实际网络吞吐。独立 Uvicorn 8000/8001 的 live_smoke 补足 TCP 链路验证。
 
 坐标闭环使用 [`coordinate_fixture.py`](../scripts/coordinate_fixture.py) 生成合成 WSI 与 H5，并用独立的服务数据目录和允许根。首版浏览器夹具 `frontend/e2e/helpers/workspace.ts` 则使用公开的工作区、上传、导入和视图 API 构造历史测试数据。
+
+## 坐标工作台布局回归
+
+先执行 `npm --prefix frontend run dev`，在另一个终端执行 `npm --prefix frontend run test:e2e -- e2e/coordinate-layout.spec.ts`。默认连接本机 5173 端口，其他端口可通过 `PATCHVIS_BASE_URL` 指定。默认使用 Playwright Chromium，使用本机 Edge 时可在 PowerShell 中先执行 `$env:PATCHVIS_BROWSER_CHANNEL = "msedge"`。
+
+[布局用例](../frontend/e2e/coordinate-layout.spec.ts) 在浏览器中加载实际应用和 OpenSeadragon，拦截服务请求并返回合成切片与坐标。检查最小栏宽、大编号、分隔线、两种模式的缩放入口、长名称和临时消息前后的视口边界。该组用例无需连接真实服务，实际 WSI 解码与 H5 持久化另行验证。
 
 ## 命令
 
