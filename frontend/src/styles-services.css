@@ -15,18 +15,23 @@
 .open-source .text-button { font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .open-hint { margin-top: 8px; color: var(--muted); font-size: 13px; line-height: 1.7; }
 .native-picker { margin-top: 16px; }
+.picker-progress {
+  position: fixed; z-index: 30; top: 12px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 24px);
+  background: white; color: var(--navy); border: 1px solid var(--border); padding: 10px 16px; border-radius: 4px; box-shadow: 0 4px 16px #233d562e; pointer-events: none;
+}
 .open-actions { margin-top: 16px; }
 .directory-browser { background: #f6f9fb; border: 1px solid var(--border); border-radius: 4px; margin-top: 14px; padding: 14px; }
-.directory-manual { margin-top: 14px; font-size: 13px; color: var(--muted); }
-.directory-manual summary { cursor: pointer; }
-.directory-location { display: flex; gap: 8px; margin-top: 12px; }
-.directory-location input { min-width: 0; flex: 1; font-size: 13px; }
-.directory-location button { flex-shrink: 0; font-size: 13px; white-space: nowrap; }
+.h5-options { margin-top: 14px; font-size: 13px; color: var(--muted); }
+.h5-options label { margin-top: 8px; }
+.directory-entry { min-width: 0; display: flex; gap: 6px; }
+.directory-entry button { font-size: 13px; }
+.directory-entry button:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.directory-entry button + button { flex: none; align-self: center; }
 .directory-navigation { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 .directory-navigation strong { color: var(--navy); font-size: 13px; }
 .directory-navigation button { font-size: 13px; padding: 5px 9px; }
 .directory-roots { display: grid; overflow-y: auto; max-height: min(32dvh, 300px); grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
-.directory-roots button { min-width: 0; display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 9px; }
+.directory-roots button:first-child { display: flex; flex-direction: column; gap: 3px; padding: 9px; }
 .directory-roots strong { overflow-wrap: anywhere; color: var(--navy); font-size: 13px; }
 .directory-roots span { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .directory-current { margin: 8px 0; color: var(--navy); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
@@ -38,6 +43,5 @@
   .open-actions { position: sticky; bottom: -20px; background: white; padding: 10px 0; border-top: 1px solid var(--border); gap: 6px; }
   .open-actions button { font-size: 13px; padding-inline: 8px; }
   .directory-roots { grid-template-columns: minmax(0, 1fr); }
-  .directory-location button { padding: 6px; }
   .workspace-directory { padding: 12px 18px; }
 }
