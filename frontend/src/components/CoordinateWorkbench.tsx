@@ -84,12 +84,11 @@ export function CoordinateWorkbench({ server, chooseService }: { server: ServerP
       initial.slide = await api.register(id, workspace.directory_source_id, { kind: 'slide', relative_locator: wsi });
     } else {
       const listing = await ca.files(id);
+      // A manifest may produce no collection. Keep this opening's direct children for that case.
+      initial.directorySlides = new Set(listing.files.filter(file => file.kind === 'slide').map(file => file.path));
       if (listing.files.some(file => file.kind === 'manifest')) {
         const batch = readManifest(ca, id, 'skip');
         initial.job = { ...batch, operation: await batch.request() };
-      } else {
-        // Registered resources also include moved files and past opens in subdirectories.
-        initial.directorySlides = new Set(listing.files.filter(file => file.kind === 'slide').map(file => file.path));
       }
     }
     await client.cancelQueries({ queryKey: ['workspaces'] });
@@ -188,7 +187,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const [locatedView, setLocatedView] = useState<{ home: CoordinateViewRequest; request: CoordinateViewRequest } | null>(null);
   const viewRequest = locatedView?.home === homeView ? locatedView.request : homeView;
   const [slide, setSlide] = useState<Resource | null>(initial?.slide ?? null);
-  const [inputResult, setInputResult] = useState<{ operationId: string; ref?: SlideRef; locator?: string; manifest: boolean }>();
+  const [inputResult, setInputResult] = useState<{ operationId: string; ref?: SlideRef; locator?: string }>();
   const [slideControlsHost, setSlideControlsHost] = useState<HTMLDivElement | null>(null);
   const [exportTarget, setExportTarget] = useState<{ collection: CoordinateCollection; parentFields: string[] } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CoordinateCollection | null>(null);
@@ -214,20 +213,24 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const collections = useQuery({ queryKey: collectionListKey, queryFn: ({ signal }) => ca.collections(wid, signal), retry: false });
   const discovery = useQuery({ queryKey: ['coordinate-slide-discovery', wid], queryFn: ({ signal }) => api.discovery(wid, signal), enabled: !!workspace.directory_source_id && !initial?.wsi,
     refetchInterval: query => ['queued', 'running'].includes(query.state.data?.state ?? '') ? 1200 : false, retry: false });
-  // A newly added manifest can point into subdirectories of a previously opened folder.
-  const directorySlides = inputResult?.manifest ? undefined : initial?.directorySlides;
+  // A confirmed collection can address a nested slide. Otherwise the directory
+  // scanner must finish before we can distinguish current slides from stored history.
+  const directorySlides = inputResult?.ref ? undefined : initial?.directorySlides;
   const scan = discovery.isFetchedAfterMount && discovery.isSuccess ? discovery.data : undefined;
-  const awaitingScan = !!directorySlides && (!scan || scan.state === 'queued' || scan.state === 'running');
+  const awaitingScan = !!workspace.directory_source_id && !initial?.wsi && !inputResult?.ref &&
+    (!!directorySlides || !!inputResult) && (!scan || scan.state === 'queued' || scan.state === 'running');
   // Individual and batch imports both register slides asynchronously. Each terminal
   // result needs its own resource read, including retries and all-error batches.
   const awaitingInput = awaitingScan || (!!submission?.input && !!operation && operation.operation_id !== inputResult?.operationId);
   const resources = useQuery({
-    queryKey: ['coordinate-slides', wid, discovery.data?.registered, ...(inputResult ? [inputResult.operationId] : [])],
+    queryKey: ['coordinate-slides', wid, discovery.data?.registered, ...(inputResult ? [inputResult.operationId] : []),
+      ...(directorySlides ? [scan?.job_id] : [])],
     queryFn: ({ signal }) => api.resources(wid, workspace.directory_source_id!, signal),
     enabled: !!workspace.directory_source_id && !awaitingInput, retry: false,
   });
   const slides = useMemo(() => {
     if (awaitingInput || ((directorySlides || inputResult) && (!resources.isFetchedAfterMount || !resources.isSuccess))) return [];
+    if (directorySlides && !scan?.registered) return [];
     const failed = new Set(scan?.errors?.map(issue => issue.relative_locator));
     return resources.data?.items.filter(item => item.kind === 'slide' &&
       (!directorySlides || (directorySlides.has(item.relative_locator) && !failed.has(item.relative_locator)))) ?? [];
@@ -266,10 +269,12 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     }
   }, [collections.data, collections.isFetching, collections.isSuccess, openedCollection, mode, initial]);
   useEffect(() => {
+    if (slide || resources.isFetching || !resources.isSuccess) return;
     const { ref, locator } = inputResult ?? {};
+    if (!ref && (discovery.isFetching || (inputResult && !locator && !directorySlides))) return;
     const first = slides.find(item => ref ? matchesSlide(item, ref) : !locator || item.relative_locator === locator);
-    if (!slide && first && resources.isSuccess && !resources.isFetching && !discovery.isFetching) setSlide(first);
-  }, [slides, resources.isFetching, resources.isSuccess, discovery.isFetching, slide, inputResult]);
+    if (first) setSlide(first);
+  }, [slides, resources.isFetching, resources.isSuccess, discovery.isFetching, slide, inputResult, directorySlides]);
   useEffect(() => {
     if (mode !== 'patch' || !openedCollection) { initialized.current = null; return; }
     if (!rowsReady) return;
@@ -320,12 +325,10 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     const first = result?.collection ?? result?.collections?.[0];
     // A failed coordinate import can still have registered a readable WSI.
     if (submission?.input) {
-      const manifest = submission.input === 'manifest' && liveOperation.state === 'completed';
       setInputResult({
         operationId: liveOperation.operation_id,
         ref: first?.slide_ref,
         locator: submission.input === 'files' ? initial?.wsi ?? undefined : slide?.relative_locator,
-        manifest: manifest || !!inputResult?.manifest,
       });
       setSlide(null);
       setRoi(undefined);
@@ -358,7 +361,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     if (result?.saved_path) { setNotice(`H5 已另存：${result.saved_path}${result.skipped_count ? `（明确跳过 ${result.skipped_count} 个异常行）` : ''}`); setExportTarget(null); }
     if (result?.collections?.length === 0 && !result.errors?.length) setNotice('清单中没有匹配的坐标文件。');
     void client.invalidateQueries({ queryKey: ['coordinate-collections', wid] });
-  }, [liveOperation, submission, initial?.wsi, slide?.relative_locator, inputResult?.manifest, api.base, client, wid, refresh, openCollection]);
+  }, [liveOperation, submission, initial?.wsi, slide?.relative_locator, api.base, client, wid, refresh, openCollection]);
   const failedSubmission = action.error instanceof OperationFailure ? action.error.submission : null;
   const focused = rows.find(row => row.patch_id === focus) ?? null;
   const hits = useMemo(() => matchingRows(rows, filter), [rows, filter]);

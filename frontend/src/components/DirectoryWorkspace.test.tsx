@@ -28,7 +28,7 @@ interface Fixtures {
   getResources?: () => Response | Promise<Response>;
   directorySlides?: string[];
   registered?: string[];
-  discovery?: () => Response;
+  discovery?: () => Response | Promise<Response>;
 }
 
 function mount({ remote = false, direct = true, existing = false, manifest = false, forbidden = false, duplicateNames = false,
@@ -213,9 +213,9 @@ it.each(['directory', 'reload', 'retry', 'all-errors', 'added-manifest'])('publi
   const nested = { ...slide('B.tif'), relative_locator: 'slides/B.tif' };
   const old = { ...nested, content_version: 'v1' };
   let completed = false;
-  const getResources = () => completed
+  const getResources = vi.fn(() => completed
     ? refreshed.then(() => Response.json({ items: scenario === 'all-errors' ? [nested] : [slide('A.tif'), nested] }))
-    : Response.json({ items: scenario === 'added-manifest' ? [slide('A.tif'), old] : [old] });
+    : Response.json({ items: scenario === 'added-manifest' ? [slide('A.tif'), old] : [old] }));
   mount({ existing: true, manifest: scenario !== 'added-manifest', directorySlides: scenario === 'added-manifest' ? ['A.tif'] : [],
     h5Poll, getResources, failFirstBatch: scenario === 'retry' });
   await screen.findByRole('heading', { name: '之前' });
@@ -245,6 +245,7 @@ it.each(['directory', 'reload', 'retry', 'all-errors', 'added-manifest'])('publi
   }
   await screen.findByRole('progressbar');
   completed = true;
+  const beforeRefresh = getResources.mock.calls.length;
   const result = scenario === 'all-errors'
     ? { collections: [], errors: [{ path: 'B.h5', message: 'H5 结构错误' }] }
     : { collections: [collection('已选'), collection('之前')] };
@@ -255,10 +256,92 @@ it.each(['directory', 'reload', 'retry', 'all-errors', 'added-manifest'])('publi
   click('切片模式');
   expect(screen.getByTestId('url')).not.toHaveTextContent('/versions/v1/');
   publish();
+  if (scenario === 'all-errors') {
+    // The manifest errors only name H5 files. An unrelated historical WSI has no proven association.
+    await waitFor(() => expect(getResources.mock.calls.length).toBeGreaterThan(beforeRefresh));
+    await screen.findByText(/目录中没有直属 WSI/);
+    expect(screen.getByTestId('url')).toBeEmptyDOMElement();
+    expect(screen.queryByText('slides/B.tif')).toBeNull();
+    return;
+  }
   await waitFor(() => expect(screen.getByTestId('url')).toHaveTextContent('/slides/B.tif/versions/v2/'));
   const reads = requests.filter(request => request.path.endsWith('/metadata'));
   expect(reads.length).toBeGreaterThan(0);
   expect(reads.every(request => request.path.includes('/slides/B.tif/versions/v2/'))).toBe(true);
+});
+
+it('waits for the current scan after an empty manifest even when the cached and final counts match', async () => {
+  let phase = 'previous';
+  const reads: string[] = [];
+  const directorySlides = ['A.tif', 'bad.tif'];
+  const discovery = () => Response.json({
+    job_id: phase === 'previous' ? 'old' : 'current', state: phase === 'running' ? 'running' : 'completed',
+    registered: 1, failed: 1, errors: [{ relative_locator: 'bad.tif', message: '文件已损坏' }],
+  });
+  const getResources = () => {
+    reads.push(phase);
+    const current = { ...slide('A.tif'), content_version: phase === 'done' ? 'v2' : 'v1' };
+    return Response.json({ items: [slide('moved.tif'), slide('sub/old.tif'), slide('bad.tif'), current] });
+  };
+  const h5Poll = Promise.resolve(Response.json({ state: 'completed', operation_id: 'job', result: { collections: [], errors: [] } }));
+  mount({ existing: true, manifest: true, directorySlides, discovery, getResources, h5Poll });
+  await screen.findByRole('heading', { name: '之前' });
+  expect(reads).toContain('previous');
+  const dialog = await browse('打开工作区');
+  phase = 'running';
+  fireEvent.click(await dialog.findByTestId('use-directory'));
+  await screen.findByText('清单中没有匹配的坐标文件。');
+  click('切片模式');
+  await screen.findByText('识别直属目录 WSI…');
+  expect(button('打开文件')).toBeEnabled();
+  expect(reads).not.toContain('running');
+  expect(screen.getByTestId('url')).toBeEmptyDOMElement();
+  phase = 'done';
+  await screen.findByRole('heading', { name: 'A.tif' }, { timeout: 3000 });
+  expect(reads).toContain('done');
+  expect(screen.getByTestId('url')).toHaveTextContent('/slides/A.tif/versions/v2/');
+  expect(screen.queryByRole('button', { name: /moved.tif|sub\/old.tif|bad.tif/ })).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent('bad.tif');
+  expect(requests.filter(r => r.path.endsWith('/metadata')).every(r => r.path.includes('/A.tif/versions/v2/'))).toBe(true);
+});
+
+it('does not open historical WSI when an unmatched manifest has no direct files, including after scan retry', async () => {
+  let offline = true;
+  const discovery = () => offline ? Response.json({ detail: '读取扫描进度失败' }, { status: 503 })
+    : Response.json({ state: 'completed', registered: 0, failed: 0, errors: [] });
+  const h5Poll = Promise.resolve(Response.json({ state: 'completed', operation_id: 'job', result: {
+    collections: [], errors: [{ path: 'orphan.h5', message: '没有匹配的 WSI' }],
+  } }));
+  mount({ manifest: true, directorySlides: [], registered: ['old.tif', 'sub/old.tif'], discovery, h5Poll });
+  const dialog = await browse('打开工作区');
+  fireEvent.click(await dialog.findByTestId('use-directory'));
+  await screen.findByText(/没有匹配的 WSI/);
+  click('切片模式');
+  await screen.findByText(/读取扫描进度失败/);
+  expect(screen.getByTestId('url')).toBeEmptyDOMElement();
+  offline = false;
+  click('重试');
+  await screen.findByText(/目录中没有直属 WSI/);
+  expect(screen.queryByRole('button', { name: /old.tif/ })).toBeNull();
+  expect(requests.some(r => r.path.endsWith('/metadata'))).toBe(false);
+});
+
+it('uses the confirmed collection during a delayed scan and preserves a later manual slide choice', async () => {
+  let finish!: (response: Response) => void;
+  const discovery = new Promise<Response>(resolve => { finish = resolve; });
+  const getResources = vi.fn(() => Response.json({ items: [slide('A.tif'), slide('B.tif')] }));
+  mount({ manifest: true, directorySlides: ['A.tif'], discovery: () => discovery.then(response => response.clone()), getResources });
+  const dialog = await browse('打开工作区');
+  fireEvent.click(await dialog.findByTestId('use-directory'));
+  await screen.findByRole('heading', { name: '已选' });
+  click('切片模式');
+  await screen.findByRole('heading', { name: 'B.tif' });
+  click('A.tif');
+  const beforeScan = getResources.mock.calls.length;
+  finish(Response.json({ state: 'completed', job_id: 'scan', registered: 1, failed: 0, errors: [] }));
+  await waitFor(() => expect(getResources.mock.calls.length).toBeGreaterThan(beforeScan));
+  expect(screen.getByTestId('url')).toHaveTextContent('/slides/A.tif/versions/v2/');
+  expect(await screen.findByRole('button', { name: 'A.tif' })).toHaveAttribute('aria-pressed', 'true');
 });
 
 it('preserves H5 selections across folders and submits relative paths only to the chosen remote workspace', async () => {
