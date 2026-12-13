@@ -77,10 +77,11 @@ def main() -> int:
                     if not args.client:
                         return tunnel.wait()
                     repo = Path(__file__).resolve().parents[1]
+                    # cwd supplies the default root. An explicit grant would disable local dialogs.
                     client = subprocess.Popen([
                         sys.executable, '-m', 'patchvis', '--host', '127.0.0.1',
                         '--port', str(config['client_port']), '--data-dir',
-                        str(config_path.parent / 'client-data'), '--allow-root', str(repo),
+                        str(config_path.parent / 'client-data'),
                     ], cwd=repo)
                     while client.poll() is None and tunnel.poll() is None:
                         time.sleep(0.5)
