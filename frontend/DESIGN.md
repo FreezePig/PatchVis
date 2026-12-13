@@ -1,27 +1,30 @@
-# PatchVis workbench
+# PatchVis 坐标工作台
 
-## Direction
-A clinical image bench for inspecting existing pathology patches and independently browsing slides. Image space carries the identity; controls stay quiet and specific to provenance, versions and location. All interface labels use concise Chinese, with resource identifiers retained verbatim.
+[App.tsx](src/App.tsx) 通过 ServiceShell 加载 [CoordinateWorkbench](src/components/CoordinateWorkbench.tsx)。工作台围绕同一张 WSI 提供两种模式。图块模式用于浏览和编辑坐标集合，切片模式用于查看原始切片和生成集合。界面操作使用简短中文，保留 WSI、H5、Patch、MPP、ROI、字段名和资源原名。
 
-## Tokens
-- Navy `#233d56`: application header and primary actions.
-- Pale blue `#edf3f8`: working surface and selected surrounds.
-- Ink `#1e2c3a`: text.
-- Muted `#5a6e7d`: supporting text.
-- White `#ffffff`: image surrounds and panels.
-- Selected blue `#315e80`: selected image outline and focus.
+## 布局
 
-Arial throughout, 13–14px controls/body, 11–12px provenance, 18–22px section names. Left alignment. Borders indicate pane boundaries and selection, never decoration. No gradients, ornamental analytics, marketing header or fabricated counts.
+| 区域 | 图块模式 | 切片模式 |
+|---|---|---|
+| 顶栏 | PatchVis、模式切换、工作区、当前服务与连接状态 | 相同，任务占用时保留当前模式指示 |
+| 左侧栏 | 打开 WSI / H5、批量清单、工作目录、坐标集合 | 打开 WSI、工作目录、倍率与原生层、标定、缓存、切片列表 |
+| 中栏 | 集合与选择摘要、缩放、WSI 和坐标覆盖层、小地图 | 切片与像素尺度、相同的缩放工具、WSI 与 ROI、小地图 |
+| 右侧栏 | 编辑栏与 Patch 详情分页 | 切分层级、图块规格、范围和阈值 |
 
-## Layout
-```
-[PatchVis] [workspace picker]                       [demo] [new workspace]
-[source / collections] [patch | slide] [import / export / jobs]
-[source / collections] [filter + stable pagination] [original + version]
-[source / collections] [        image gallery     ] [metadata + context]
-                       [comparison tray / images]
-```
-Desktop has a narrow source rail, dominant flexible image gallery and readable detail pane. Slide mode gives the viewer the main area and retains the source rail. Mobile stacks the rail, gallery and detail, with a collapsible source section, touch-sized buttons and no page-wide horizontal overflow.
+- 桌面顶栏单行，高度不超过 64px。模式紧邻品牌，当前服务靠右。长名称省略，连接状态和按钮始终可见。宽度不超过 760px 时，工作区和服务放到第二行。
+- 桌面左右栏默认 228px 和 320px，各自滚动。宽屏可增至 250px 和 340px，较窄桌面收至 195px 和 280px。分隔线各占 1px，透明按钮跨线提供 14px 命中区。悬停、键盘聚焦、收起或触屏时显示把手。左右方向键调宽，Home 收起，End 恢复。左栏宽度按模式记忆。
+- 视口不超过 900px 时依次排列可折叠的左栏、画布和右栏。展开的左栏固定为 285px 高，列表错误在栏内滚动，避免推下画布。保留带文字的收起和展开按钮。最小支持宽度 320px。长路径、长 ID 和大表格只允许在所在区域换行或滚动。
+- 编辑栏依次提供选择与编辑、筛选、图层显示和坐标列表。计数放在分组标题旁，删除按钮的无障碍名称包含数量。操作按钮每行两项。右栏内容宽度不超过 280px 时，工具改为两列，图层与切分字段改为单列。图层显示和坐标列表默认收起，展开不影响选择或画布。
 
-## Brief review and self-critique
-The initial generic dashboard concept was removed: there are no summary stat cards. The distinctive element is the framed image contact sheet and linked slide footprint; all counts reflect actual query/job results. Context appears only for an eligible current binding. Inline panels make repair and regeneration visibly separate operations. Raster images and a geometric footprint are image inspection UI, not statistical charts; no plotting code or artificial chart was added. Tight desktop density is balanced by wrapping action bars and stacking panes on small screens. Keyboard navigation is scoped to gallery focus so typing and form controls remain safe.
+## 画布与反馈
+
+[CoordinateCanvas](src/components/CoordinateCanvas.tsx) 在中栏铺满可用空间。标题和缩放共用固定布局的工具栏，下方为图像区。两种模式只在工具栏提供一组缩小、放大与「适应全片」。左栏收起后仍可使用。切片原生层定位与倍率标定保留在左栏。
+
+工作区操作、连接错误和图像加载反馈叠放在图像区上方，最多占图像区高度的一半，超长内容内部滚动。提示出现和消失不改变 WSI 视口边界。取消与重试可操作，普通通知可关闭。无交互的加载文字不截获指针。焦点与悬停信息留在左下角，小地图留在右下角。
+
+## 视觉与维护
+
+- 字体用 Arial 和系统无衬线回退。正文及控件 13–14px，编辑按钮至少高 36px，主要标题 18–22px，组标题 14–16px。11–12px 仅用于辅助信息、来源和表格数值。
+- 顶栏和主操作使用深蓝 `#233d56`，选中与焦点使用 `#315e80`，正文使用 `#1e2c3a`，次要文字使用 `#5a6e7d`。画布背景为 `#18222c`，侧栏为白色或浅蓝白色。边框用于分区、控件或选中状态。
+- [基础样式](src/styles.css) 管理通用控件、顶栏和共享组件，[服务样式](src/styles-services.css) 管理连接与目录，[工作台样式](src/styles-coordinates.css) 管理面板、画布和编辑器。旧图库与独立查看器保留模块测试，应用入口不加载其专用布局。
+- 调整尺寸或新增异步提示时，运行[浏览器布局回归](e2e/coordinate-layout.spec.ts)，在真实浏览器中测量画布边界、控件字号、窄栏和长名称。组件测试负责验证选中、倍率及操作行为。命令见[测试说明](../docs/testing.md)。
