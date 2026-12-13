@@ -25,8 +25,13 @@ Python 使用项目 `.venv`，Node 使用 `frontend/node_modules`；锁文件固
 npm --prefix frontend run test:e2e -- e2e/open-inputs.spec.ts e2e/coordinate-layout.spec.ts
 ```
 
-- [输入用例](../frontend/e2e/open-inputs.spec.ts) 从空白页和已有工作区操作「打开文件」「打开工作区」。检查取消本机选择后可重试、单张 WSI 直接进入切片模式、切换服务器后通过代理打开 WSI 与 H5，以及有无清单时的目录行为。窄屏检查长文件名和路径是否造成横向溢出。
-- [布局用例](../frontend/e2e/coordinate-layout.spec.ts) 检查最小栏宽、大编号、分隔线、两种模式的缩放入口、长名称和临时消息前后的视口边界。
+[输入用例](../frontend/e2e/open-inputs.spec.ts) 从空白页和已有工作区检查以下行为。
+
+- 本机两个主按钮首次点击即请求对应的系统窗口。取消后可重试，系统窗口失败后可从列表打开。单张 WSI 进入切片模式，有清单的目录只批量打开一次。
+- 切换服务器后通过代理跨子目录点选 WSI 和 H5。「打开工作区」只列文件夹，可直接确认子目录。窄屏检查长文件名、文件夹名和路径是否造成横向溢出。
+- 受管服务可从空目录或读取失败的目录返回，未开放任何目录时可切换来源。旧服务先确认目录再点选文件。检查列表中没有路径输入框或跳转提示，取消和浏览都不会自动提交选择。
+
+[布局用例](../frontend/e2e/coordinate-layout.spec.ts) 检查最小栏宽、大编号、分隔线、两种模式的缩放入口、长名称和临时消息前后的视口边界。
 
 两组用例都在浏览器中加载实际应用和 OpenSeadragon，拦截服务请求并返回合成切片与坐标。系统选择框用接口响应模拟。无需启动后端或访问真实服务器。目录授权、取消后数据库状态与路径校验见 [本机选择测试](../backend/tests/test_native_picker.py) 和 [直接打开测试](../backend/tests/test_direct_open.py)。真实系统弹窗、WSI 解码与 H5 持久化需要另行验证。
 

@@ -1,8 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, errorMessage, imageBlob } from '../api/client';
+import { api as localApi, ApiError, errorMessage, imageBlob, pickLocal } from '../api/client';
 import { coordinateApi, type CoordinateCollection, type CoordinateOperation, type CoordinateRow, type CoordinatesApi, type SplitOptions } from '../api/coordinates';
-import { sourceName, useApi } from '../api/service-context';
+import { isDesktopSource, sourceName, useApi } from '../api/service-context';
 import type { DirectoryScan, OpenKind, OpenResult, Resource, ServerProfile, SlideRef, Workspace } from '../api/types';
 import { emptyCoordinateFilter, matchingRows, pickCoordinate, reconcileSelection, rowFields } from '../state/coordinate-selection';
 import type { CoordinateViewRequest } from './CoordinateCanvas';
@@ -49,7 +49,10 @@ interface OpenSession {
 export function CoordinateWorkbench({ server, chooseService }: { server: ServerProfile; chooseService: () => void }) {
   const api = useApi(), client = useQueryClient();
   const [wid, setWid] = useState<string | null>(null), [opening, setOpening] = useState<OpenKind | null>(null);
-  const [mode, setMode] = useState<'patch' | 'slide'>('patch'), [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<'patch' | 'slide'>('patch'), [workspaceBusy, setBusy] = useState(false);
+  const action = useAction(), pickerLock = useRef(false);
+  const openingBusy = action.busy || opening !== null;
+  const busy = workspaceBusy || openingBusy;
   const [session, setSession] = useState<{ revision: number; initial?: OpenSession }>({ revision: 0 });
   const health = useQuery({ queryKey: ['coordinate-health', server.service_id], queryFn: async ({ signal }) => {
     const info = await api.serviceInfo(signal);
@@ -106,12 +109,35 @@ export function CoordinateWorkbench({ server, chooseService }: { server: ServerP
   const ready = supported && health.isSuccess && workspaces.isSuccess;
   const connectionError = <ErrorNotice error={health.error || workspaces.error} retry={() => { void health.refetch(); void workspaces.refetch(); }} />;
   const active = selectedWorkspace && supported;
+  const direct = health.data?.capabilities.direct_open === true;
+  const native = direct && health.data?.capabilities.native_picker === true && isDesktopSource(server) && api.base === localApi.base;
+  const browse = (kind: OpenKind) => { action.setError(null); setOpening(kind); };
+  const open = (kind: OpenKind, policy: 'skip' | 'keep' = 'skip') => {
+    if (!native) return browse(kind);
+    if (pickerLock.current) return;
+    pickerLock.current = true;
+    void action.run(async () => {
+      try {
+        const result = await pickLocal(kind);
+        if (result) await opened(result, policy);
+      } catch (error) {
+        setOpening(kind);
+        throw error;
+      } finally { pickerLock.current = false; }
+    });
+  };
   const actions = <div className="open-buttons" role="group" aria-label="打开数据">
-    <button type="button" disabled={!ready || busy} onClick={() => setOpening('files')}>
-      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6 M9 17h4" /></svg>
-      打开文件
-    </button>
-    <button type="button" disabled={!ready || busy} onClick={() => setOpening('directory')}>
+    <div className="file-buttons">
+      <button type="button" disabled={!ready || busy} onClick={() => open('files')}>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6 M9 17h4" /></svg>
+        打开文件
+      </button>
+      {native && <button type="button" className="file-options" disabled={!ready || busy} aria-haspopup="dialog"
+        aria-label="跨目录选择与 H5 高级选项" title="跨目录选择与 H5 高级选项" onClick={() => browse('files')}>
+        <span>跨目录</span><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
+      </button>}
+    </div>
+    <button type="button" disabled={!ready || busy} onClick={() => open('directory')}>
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 19V5h8l3 3h8v3 M2 19h18l2-8H5z" /></svg>
       打开工作区
     </button>
@@ -142,7 +168,8 @@ export function CoordinateWorkbench({ server, chooseService }: { server: ServerP
     </header>
     {!active && connectionError}
     {health.isSuccess && !supported && <ErrorNotice error="当前服务尚不支持坐标编辑集合，请更新 PatchVis 后端或切换来源。" />}
-    {selectedWorkspace && supported ? <CoordinateWorkspace key={`${wid}:${session.revision}`} workspace={selectedWorkspace} mode={mode} setMode={setMode} onBusy={setBusy} connectionError={connectionError}
+    {selectedWorkspace && supported ? <CoordinateWorkspace key={`${wid}:${session.revision}`} workspace={selectedWorkspace} mode={mode} setMode={setMode}
+      openingBusy={openingBusy} onBusy={setBusy} connectionError={connectionError}
       nativeSplit={health.data?.capabilities.native_coordinate_split === true} canDeleteCollections={health.data?.capabilities.coordinate_collection_delete === true}
       initial={session.initial} /> : <main id="main-content" className="coordinate-welcome">
         <section><h1>浏览切片与坐标</h1>
@@ -151,7 +178,9 @@ export function CoordinateWorkbench({ server, chooseService }: { server: ServerP
           <p className="small">从{sourceName(server)}直接读取原文件，无需上传或复制。</p>
         </section>
       </main>}
-    {opening && health.data && <OpenDialog kind={opening} capabilities={health.data.capabilities} workspace={selectedWorkspace}
+    {!opening && action.busy && <div className="picker-progress" role="status">请在系统窗口选择或取消，确认后等待打开…</div>}
+    {opening && <OpenDialog kind={opening} direct={direct} workspace={selectedWorkspace} action={action}
+      pick={native ? policy => open(opening, policy) : undefined}
       chooseService={() => { setOpening(null); chooseService(); }} close={() => setOpening(null)} opened={opened} />}
   </div>;
 }
@@ -173,8 +202,8 @@ function ScanStatus({ scan, directOnly }: { scan?: DirectoryScan; directOnly: bo
   </div>;
 }
 
-function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, canDeleteCollections, initial, connectionError }: {
-  connectionError: ReactNode;
+function CoordinateWorkspace({ workspace, mode, setMode, openingBusy, onBusy, nativeSplit, canDeleteCollections, initial, connectionError }: {
+  openingBusy: boolean; connectionError: ReactNode;
   workspace: Workspace; mode: 'patch' | 'slide'; setMode: (mode: 'patch' | 'slide') => void; onBusy: (busy: boolean) => void;
   nativeSplit: boolean; canDeleteCollections: boolean; initial?: OpenSession;
 }) {
@@ -259,8 +288,9 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const poll = useQuery({ queryKey: ['coordinate-operation', operation?.operation_id], queryFn: ({ signal }) => ca.operation(operation!.operation_id, signal), enabled: activeOperation(operation), refetchInterval: query => activeOperation(query.state.data ?? operation) ? 600 : false, retry: false });
   const liveOperation = poll.data?.operation_id === operation?.operation_id ? poll.data : operation;
   const cancelOperation = () => { if (liveOperation) void action.run(async () => { await ca.cancel(liveOperation.operation_id); await poll.refetch(); }); };
-  const busy = action.busy || activeOperation(liveOperation), canEdit = !!current && rowsReady && !busy;
-  useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy, onBusy]);
+  const workspaceBusy = action.busy || activeOperation(liveOperation);
+  const busy = workspaceBusy || openingBusy, canEdit = !!current && rowsReady && !busy;
+  useEffect(() => { onBusy(workspaceBusy); return () => onBusy(false); }, [workspaceBusy, onBusy]);
   useEffect(() => {
     const first = collections.data?.items[0];
     // An explicit file open only activates the requested job result or a manual selection.
@@ -434,7 +464,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     '--coordinate-left-width': leftWidth === null ? undefined : `${leftWidth}px`,
     '--coordinate-right-width': rightWidth === null ? undefined : `${rightWidth}px`,
   } as CSSProperties;
-  return <main id="main-content" className={`coordinate-layout ${mode === 'slide' ? 'coordinate-slide-mode' : ''}`} style={panelStyle} onKeyDown={event => {
+  return <main id="main-content" inert={openingBusy} className={`coordinate-layout ${mode === 'slide' ? 'coordinate-slide-mode' : ''}`} style={panelStyle} onKeyDown={event => {
     if (!(event.target instanceof HTMLElement) || !event.target.closest('.coordinate-viewer') || event.target.closest('input,textarea,select,button,a,[contenteditable="true"]')) return;
     if (mode === 'patch' && (event.key === 'Delete' || event.key === 'Backspace')) { event.preventDefault(); remove(); }
     if (mode === 'patch' && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && canEdit && current?.undo_available) { event.preventDefault(); void action.run(async () => { await ca.undo(wid, cid!); await refresh(); }); }

@@ -12,9 +12,9 @@ vi.mock('./CoordinateCanvas', () => ({ CoordinateCanvas: (props: CoordinateCanva
   <>{props.heading}{props.children}<output data-testid="url">{props.url}</output></> }));
 
 const workspace = { workspace_id: 'w', state: 'ready', directory_source_id: 'source', name: '项目', directory: '/data' };
-const roots = [{ name: '项目', path: '/data' }];
+const defaultRoots = [{ name: '项目', path: '/data' }];
 const slide = (name: string) => ({ kind: 'slide', source_id: 'source', slide_id: name, content_version: 'v2', relative_locator: name, metadata: {} });
-const collection = (id: string) => ({ collection_id: id, name: id, slide_ref: slide(id === '之前' ? 'A.tif' : 'B.tif'), attrs: {}, warning_count: 0 });
+const collection = (id: string) => ({ collection_id: id, name: id, slide_ref: slide(id === '之前' ? 'A.tif' : 'B.tif'), attrs: {}, warning_count: 0, extension_reasons: [] });
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const click = (name: string | RegExp) => fireEvent.click(button(name));
 const post = (route: string) => requests.filter(r => r.path.endsWith(route) && r.body).map(r => r.body);
@@ -23,6 +23,10 @@ beforeEach(() => { localStorage.clear(); requests.length = 0; });
 
 interface Fixtures {
   remote?: boolean; direct?: boolean; existing?: boolean; manifest?: boolean; forbidden?: boolean; duplicateNames?: boolean;
+  native?: boolean; proxied?: boolean; roots?: typeof defaultRoots;
+  pick?: () => Response | Promise<Response>;
+  register?: () => Promise<Response>;
+  blockedChild?: boolean;
   h5Poll?: Promise<Response>;
   failFirstBatch?: boolean;
   getResources?: () => Response | Promise<Response>;
@@ -32,9 +36,10 @@ interface Fixtures {
 }
 
 function mount({ remote = false, direct = true, existing = false, manifest = false, forbidden = false, duplicateNames = false,
+  native = remote, proxied = remote, roots = defaultRoots, pick, register, blockedChild,
   h5Poll, failFirstBatch, getResources, directorySlides = ['B.tif'], registered = ['A.tif', 'B.tif'], discovery }: Fixtures = {}) {
   const server = remote ? { server_id: 'remote', kind: 'remote' as const, service_id: 'owner', name: 'server211' } : LOCAL_SERVER;
-  const bound = remote ? createApi('/api/v1/servers/remote/proxy') : api;
+  const bound = proxied ? createApi('/api/v1/servers/remote/proxy') : api;
   const choose = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const workspaces = existing ? [workspace] : [];
@@ -46,12 +51,13 @@ function mount({ remote = false, direct = true, existing = false, manifest = fal
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ path, body });
     const json = (value: unknown) => Response.json(value);
-    if (path.endsWith('/service')) return json({ service_id: 'owner', capabilities: { coordinate_collections: true, coordinate_collection_delete: true, direct_open: direct, native_picker: true } });
+    if (path.endsWith('/service')) return json({ service_id: 'owner', capabilities: { coordinate_collections: true, coordinate_collection_delete: true, direct_open: direct, native_picker: native } });
     if (path.endsWith('/workspaces')) return json({ items: workspaces });
-    if (path.endsWith('/filesystem/pick')) return json(null);
+    if (path.endsWith('/filesystem/pick')) return pick?.() ?? json(null);
     if (path.endsWith('/filesystem/directories') || path.endsWith('/filesystem/inputs')) {
       if (forbidden && folder) return Response.json({ detail: '目录不在允许范围内' }, { status: 403 });
       const nested = folder === '/data/sub';
+      if (nested && blockedChild) return Response.json({ error: { code: 'directory_limit', message: 'too many' } }, { status: 422 });
       return json({ roots, path: folder, parent: nested ? '/data' : null,
         directories: nested ? [] : [{ name: 'sub', path: '/data/sub' }],
         files: !folder ? [] : nested ? [{ name: 'B.h5', path: '/data/sub/B.h5', kind: 'h5' }] :
@@ -66,6 +72,7 @@ function mount({ remote = false, direct = true, existing = false, manifest = fal
       ...(manifest ? [{ name: 'patchvis.json', path: 'patchvis.json', kind: 'manifest' }] : []),
     ] });
     if (path.endsWith('/discovery')) return discovery?.() ?? json({ state: 'completed', registered: directorySlides.length });
+    if (path.endsWith('/resources') && body && register) return register();
     if (path.endsWith('/resources') && !body && getResources) return getResources();
     if (path.endsWith('/resources')) return json(body ? slide(body.relative_locator) : { items: registered.map(slide) });
     if (path.endsWith('/metadata')) return json(slide(path.includes('/B.tif/') ? 'B.tif' : 'A.tif'));
@@ -93,26 +100,178 @@ async function browse(intent: '打开文件' | '打开工作区') {
   click(intent);
   const dialog = within(screen.getByRole('dialog', { name: intent }));
   expect(dialog.queryByLabelText('工作区名称')).toBeNull();
-  fireEvent.click(await dialog.findByTestId('directory-root'));
+  expect(dialog.queryByRole('textbox')).toBeNull();
+  expect(dialog.queryByText(/输入目录路径|跳转/)).toBeNull();
   return dialog;
 }
 
-it('offers two distinct entries before a workspace exists, leaves no records on cancel and keeps native picking local', async () => {
-  const choose = mount();
+const advanced = '跨目录选择与 H5 高级选项';
+
+it.each([false, true])('picks files or a directory on the first click and leaves the current view intact on cancel (existing=%s)', async existing => {
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  const choose = mount({ existing, native: true, pick: () => pending.then(result => result.clone()) });
+  if (existing) await screen.findByRole('heading', { name: '之前' });
   await waitFor(() => expect(button('打开文件')).toBeEnabled());
-  expect(button('打开工作区')).toBeEnabled();
+  const source = screen.getByTestId('service-button');
+  expect(post('/filesystem/pick')).toEqual([]);
   click('打开文件');
-  expect(screen.getByText(/同一文件夹/)).toBeVisible();
-  click('从本机选择文件');
-  await waitFor(() => expect(button('取消')).toBeEnabled());
   expect(post('/filesystem/pick')).toEqual([{ kind: 'files' }]);
-  click('取消');
-  const dialog = await browse('打开工作区');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  for (const item of [button('打开文件'), button('打开工作区'), button(advanced), source]) {
+    expect(item).toBeDisabled();
+    fireEvent.click(item);
+  }
+  if (existing) expect(screen.getByTestId('workspace-select')).toBeDisabled();
+  expect(choose).not.toHaveBeenCalled();
+  finish(Response.json(null));
+  await waitFor(() => expect(button('打开工作区')).toBeEnabled());
+  click('打开工作区');
+  await waitFor(() => expect(source).toBeEnabled());
+  expect(post('/filesystem/pick')).toEqual([{ kind: 'files' }, { kind: 'directory' }]);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('heading', { name: existing ? '之前' : '浏览切片与坐标' })).toBeVisible();
+  expect(requests.filter(r => r.body && !r.path.endsWith('/filesystem/pick'))).toEqual([]);
+  expect(requests.some(r => /filesystem\/(inputs|directories)|coordinate-files/.test(r.path))).toBe(false);
+  expect(localStorage.getItem('patchvis.coordinate-workspace.local')).toBeNull();
+});
+
+it.each(['cancel', 'failure', 'success'])('blocks H5 export throughout native selection and slide registration (%s)', async outcome => {
+  let select!: (response: Response) => void, register!: (response: Response) => void;
+  const picking = new Promise<Response>(resolve => { select = resolve; });
+  const registering = new Promise<Response>(resolve => { register = resolve; });
+  mount({ existing: true, native: true, pick: () => picking, register: () => registering });
+  const save = within(await screen.findByRole('group', { name: '管理坐标集合 之前' })).getByRole('button', { name: '保存 H5' });
+  await waitFor(() => expect(button('点选')).toBeEnabled());
+  expect(save).toBeEnabled();
+  const locked = () => {
+    fireEvent.click(save);
+    expect(screen.queryByRole('dialog', { name: '导出 H5' })).toBeNull();
+    expect(save.closest('main')).toHaveAttribute('inert');
+    expect(save).toBeDisabled();
+  };
+  click('打开文件');
+  locked();
+  if (outcome === 'cancel') {
+    select(Response.json(null));
+  } else {
+    select(Response.json({ workspace, wsi: 'B.tif', h5: [] }));
+    await waitFor(() => expect(post('/resources')).toHaveLength(1));
+    locked();
+    if (outcome === 'success') {
+      register(Response.json(slide('B.tif')));
+      await screen.findByRole('heading', { name: 'B.tif' });
+      expect(save).not.toBeInTheDocument();
+    } else {
+      register(Response.json({ detail: '无法登记切片' }, { status: 409 }));
+      const fallback = within(await screen.findByRole('dialog', { name: '打开文件' }));
+      expect(fallback.getByRole('button', { name: '从本机选择文件' })).toBeEnabled();
+      expect(await fallback.findByRole('radio', { name: /B.tif/ })).toBeEnabled();
+      fireEvent.click(fallback.getByRole('button', { name: '取消' }));
+    }
+  }
+  await waitFor(() => expect(button('打开文件')).toBeEnabled());
+  expect(screen.getByRole('main')).not.toHaveAttribute('inert');
+  if (outcome !== 'success') {
+    fireEvent.click(save);
+    expect(await screen.findByRole('dialog', { name: '导出 H5' })).toBeVisible();
+  }
+});
+
+it('submits a native WSI and multiple H5 files once without reading the manifest and supports a custom policy', async () => {
+  mount({ native: true, manifest: true, pick: () => Response.json({ workspace, wsi: 'B.tif', h5: ['A.h5', 'B.h5'] }) });
+  await waitFor(() => expect(button('打开文件')).toBeEnabled());
+  click('打开文件');
+  await screen.findByRole('heading', { name: '已选' });
+  expect(requests.some(r => r.path.endsWith('/coordinate-files') || r.path.endsWith('/discover'))).toBe(false);
+  click(advanced);
+  expect(post('/filesystem/pick')).toHaveLength(1);
+  fireEvent.click(screen.getByText('H5 高级选项'));
+  fireEvent.change(screen.getByLabelText('异常坐标处理'), { target: { value: 'keep' } });
+  click('从本机选择文件');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(post('/coordinate-collections/open')).toEqual(['skip', 'keep'].map(anomaly_policy => ({
+    wsi: 'B.tif', h5: ['A.h5', 'B.h5'], anomaly_policy,
+  })));
+  expect(post('/workspaces/open')).toEqual([]);
+});
+
+it('keeps an in-app browser and a native retry after an OS picker fails', async () => {
+  let failed = true;
+  mount({ native: true, manifest: true, pick: () => failed
+    ? Response.json({ error: { code: 'picker_unavailable', message: 'failed' } }, { status: 503 })
+    : Response.json({ workspace, wsi: null, h5: [] }) });
+  await waitFor(() => expect(button('打开工作区')).toBeEnabled());
+  click('打开工作区');
+  const dialog = within(await screen.findByRole('dialog', { name: '打开工作区' }));
+  expect(dialog.getByRole('alert')).toHaveTextContent(/无法使用系统窗口/);
   expect(await dialog.findByTestId('use-directory')).toBeEnabled();
+  expect(dialog.queryByRole('textbox')).toBeNull();
+  failed = false;
+  click('从本机选择文件夹');
+  await screen.findByRole('heading', { name: '已选' });
+  expect(post('/filesystem/pick')).toEqual([{ kind: 'directory' }, { kind: 'directory' }]);
+  expect(post('/discover')).toEqual([{ anomaly_policy: 'skip' }]);
+  expect(post('/workspaces/open')).toEqual([]);
+});
+
+it('opens files graphically on a proxied client even if both the source and advertised picker look local', async () => {
+  const choose = mount({ native: true, proxied: true });
+  const dialog = await browse('打开文件');
+  expect(await dialog.findByRole('radio', { name: /B.tif/ })).toBeVisible();
+  expect(dialog.queryByText(/从本机选择/)).toBeNull();
+  expect(screen.queryByRole('button', { name: advanced })).toBeNull();
+  expect(dialog.queryByRole('button', { name: /打开目录|打开此目录/ })).toBeNull();
   fireEvent.click(dialog.getByRole('button', { name: '切换来源' }));
   expect(choose).toHaveBeenCalledOnce();
+  expect(requests.every(r => r.path.includes('/proxy/') && !r.body)).toBe(true);
+});
+
+it('shows the only allowed root immediately, lets users browse without committing and opens a child directly', async () => {
+  mount();
+  const dialog = await browse('打开工作区');
+  const sub = await dialog.findByRole('button', { name: /文件夹.*sub/ });
+  expect(dialog.queryByRole('radio')).toBeNull();
+  expect(dialog.queryByRole('checkbox')).toBeNull();
+  fireEvent.click(sub);
+  await dialog.findByText(/没有子目录/);
+  expect(dialog.getByText(/\/data\/sub/)).toBeVisible();
+  click('上级目录');
+  await dialog.findByRole('button', { name: /文件夹.*sub/ });
+  click('数据目录');
+  await waitFor(() => expect(dialog.getByTestId('directory-root')).toBeEnabled());
+  fireEvent.click(dialog.getByTestId('directory-root'));
+  const open = await dialog.findByRole('button', { name: '打开目录 sub' });
   expect(post('/workspaces/open')).toEqual([]);
-  expect(post('/from-directory')).toEqual([]);
+  fireEvent.click(open);
+  await screen.findByRole('heading', { name: 'B.tif' });
+  expect(post('/workspaces/open')).toEqual([{ directory: '/data/sub' }]);
+});
+
+it('distinguishes allowed roots with identical names by path and opens only the requested root', async () => {
+  const roots = ['/A/data', '/B/data'].map(path => ({ name: 'data', path }));
+  mount({ roots, remote: true });
+  const dialog = await browse('打开工作区');
+  expect(await dialog.findAllByTestId('directory-root')).toHaveLength(2);
+  expect(dialog.queryByTestId('use-directory')).toBeNull();
+  for (const { path } of roots) expect(dialog.getByRole('button', { name: `打开目录 ${path}` })).toBeVisible();
+  click('打开目录 /B/data');
+  await screen.findByRole('heading', { name: 'B.tif' });
+  expect(post('/workspaces/open')).toEqual([{ directory: '/B/data' }]);
+});
+
+it('recovers from an unreadable child using its known parent and keeps the selected file', async () => {
+  mount({ blockedChild: true, remote: true });
+  const dialog = await browse('打开文件');
+  fireEvent.click(await dialog.findByRole('radio', { name: /B.tif/ }));
+  click(/文件夹.*sub/);
+  expect(await dialog.findByRole('alert')).not.toHaveTextContent(/输入|跳转/);
+  expect(dialog.getByText(/\/data\/sub/)).toBeVisible();
+  click('上级目录');
+  expect(await dialog.findByRole('radio', { name: /B.tif/ })).toBeChecked();
+  click('取消');
+  expect(post('/workspaces/open')).toEqual([]);
 });
 
 it('opens exactly the selected WSI even if the workspace already shows another slide and a manifest exists', async () => {
@@ -441,8 +600,10 @@ it.each([false, true])('uses only legacy routes and reuses the current workspace
   await waitFor(() => expect(button('打开文件')).toBeEnabled());
   click('打开文件');
   if (!existing) {
-    fireEvent.click(await screen.findByTestId('directory-root'));
-    fireEvent.click(await screen.findByRole('button', { name: '在此目录选文件' }));
+    const select = await screen.findByRole('button', { name: '在此目录选文件' });
+    expect(post('/from-directory')).toEqual([]);
+    expect(screen.queryByRole('button', { name: /打开目录/ })).toBeNull();
+    fireEvent.click(select);
   }
   fireEvent.click(await screen.findByRole('radio', { name: /B.tif/ }));
   click('打开 WSI');

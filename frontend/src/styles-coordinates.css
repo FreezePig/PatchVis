@@ -7,6 +7,7 @@
 .coordinate-welcome .open-buttons button { font-size: 15px; min-height: 44px; min-width: 144px; color: var(--navy); }
 .coordinate-welcome .open-buttons button:first-child { color: white; background: var(--navy); border-color: var(--navy); }
 .coordinate-welcome .open-buttons button:first-child:hover { background: var(--selected); }
+.coordinate-welcome .open-buttons .file-options { min-width: 0; padding-inline: 9px; font-size: 13px; gap: 2px; border-color: var(--navy); }
 .coordinate-welcome .open-buttons button:disabled { opacity: .65; }
 .coordinate-welcome .open-buttons svg { width: 20px; height: 20px; }
 .coordinate-layout {
@@ -186,7 +187,7 @@ div.coordinate-notice button { padding: 2px 8px; font-size: 14px; }
 .coordinate-progress button { font-size: 13px; padding: 6px 10px; }
 .coordinate-progress span { overflow-wrap: anywhere; }
 .coordinate-file-list { border: 1px solid var(--border); border-radius: 4px; max-height: min(32dvh, 300px); overflow-y: auto; padding: 6px; display: flex; background: white; flex-direction: column; gap: 4px; }
-.coordinate-file-list > button { overflow-wrap: anywhere; text-align: left; border-color: transparent; font-size: 13px; }
+.coordinate-file-list .directory-entry button:first-child { border-color: transparent; }
 .coordinate-file-choice { flex-direction: row; align-items: center; gap: 10px; padding: 7px; border-radius: 3px; cursor: pointer; overflow-wrap: anywhere; }
 .coordinate-file-choice:has(input:checked) { background: #e4eef6; }
 .coordinate-file-choice .version-chip { flex-shrink: 0; white-space: nowrap; }

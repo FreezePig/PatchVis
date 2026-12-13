@@ -61,8 +61,12 @@ summary { cursor: pointer; }
 }
 .open-buttons { display: flex; align-items: center; gap: 6px; }
 .open-buttons button { display: flex; gap: 6px; align-items: center; justify-content: center; white-space: nowrap; }
+.file-buttons { display: flex; }
+.file-buttons button:not(:last-child) { border-radius: 4px 0 0 4px; }
+.file-buttons .file-options { border-radius: 0 4px 4px 0; border-left: none; }
 .open-buttons svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
 .app-header .open-buttons button { padding: 7px 10px; border-color: #69859c; color: white; background: #31516c; font-size: 13px; }
+.app-header .open-buttons .file-options { gap: 2px; padding-inline: 7px; }
 .app-header .open-buttons button:hover { background: var(--selected); border-color: #b7cad9; }
 .app-header .open-buttons button:disabled { opacity: .65; }
 .brand { display: flex; gap: 10px; align-items: center; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
@@ -97,7 +101,7 @@ summary { cursor: pointer; }
   .app-header .open-buttons button { padding-inline: 7px; }
 }
 @media (max-width: 920px) {
-  .app-header .open-buttons svg { display: none; }
+  .app-header .open-buttons button:not(.file-options) svg, .app-header .file-options span { display: none; }
   .app-header { gap: 7px; padding-inline: 10px; }
   .brand { gap: 6px; font-size: 19px; }
   .connection-button { max-width: 190px; }
