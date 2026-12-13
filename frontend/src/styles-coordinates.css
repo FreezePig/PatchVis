@@ -230,7 +230,7 @@ div.coordinate-notice button { padding: 2px 8px; font-size: 14px; }
   .coordinate-divider { width: 100%; min-height: 38px; padding: 6px 10px; cursor: pointer; touch-action: auto; color: var(--selected); }
   .coordinate-divider::before, .coordinate-divider-arrow { display: none; }
   .coordinate-divider-label { display: inline; font-size: 13px; }
-  .coordinate-rail { max-height: 285px; }
+  .coordinate-rail { height: 285px; }
   .coordinate-details { overflow: visible; }
   .coordinate-panel-tabs { position: static; }
   .coordinate-original { max-width: 320px; }

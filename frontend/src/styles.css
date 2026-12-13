@@ -69,7 +69,7 @@ summary { cursor: pointer; }
 .app-header .status-dot.connected { background: #a8d4c7; }
 .mode-switch { display: flex; gap: 2px; border: 1px solid #607b91; border-radius: 4px; padding: 2px; flex-shrink: 0; }
 .mode-switch button { border: 0; border-radius: 2px; padding: 6px 14px; background: transparent; color: #e2edf6; font-size: 14px; white-space: nowrap; }
-.mode-switch button:hover, .connection-button:hover { background: #31516c; }
+.mode-switch button:hover, .connection-button:not(:disabled):hover { background: #31516c; }
 .mode-switch button[aria-pressed='true'] { background: white; color: var(--navy); font-weight: 600; }
 .mode-switch button:disabled, .connection-button:disabled { opacity: .7; }
 .workspace-picker { flex-direction: row; align-items: center; gap: 10px; min-width: 0; }
@@ -78,8 +78,9 @@ summary { cursor: pointer; }
 .workspace-picker option { color: var(--ink); background: white; }
 .connection-button {
   justify-self: end; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: min(100%, 230px);
-  background: transparent; border-color: transparent; color: #d2dfe9; white-space: nowrap; font-size: 13px; padding: 7px 8px;
+  white-space: nowrap; font-size: 13px; padding: 7px 8px;
 }
+.app-header .connection-button { background: transparent; border-color: transparent; color: #d2dfe9; }
 .connected-service-name { color: white; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1050px) {
   .app-header { gap: 16px; padding-inline: 14px; grid-template-columns: auto auto minmax(160px, 1fr) minmax(110px, auto); }

@@ -2,9 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { errorMessage } from '../api/client';
 
-export function ErrorNotice({ error, retry, retrying = false }: { error: unknown; retry?: () => void; retrying?: boolean }) {
+export function ErrorNotice({ error, retry, retrying = false, dismiss }: { error: unknown; retry?: () => void; retrying?: boolean; dismiss?: () => void }) {
   if (!error) return null;
-  return <div className="error-notice" role="alert"><span>{errorMessage(error)}</span>{retry && <button type="button" disabled={retrying} onClick={retry}>{retrying ? '重试中…' : '重试'}</button>}</div>;
+  return <div className="error-notice" role="alert">
+    <span>{errorMessage(error)}</span>
+    {retry && <button type="button" disabled={retrying} onClick={retry}>{retrying ? '重试中…' : '重试'}</button>}
+    {dismiss && <button type="button" aria-label="关闭错误" onClick={dismiss}>×</button>}
+  </div>;
 }
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
   return <div className="empty-state"><div className="empty-frame" aria-hidden="true"><span /></div><h2>{title}</h2>{children && <div className="empty-copy">{children}</div>}</div>;

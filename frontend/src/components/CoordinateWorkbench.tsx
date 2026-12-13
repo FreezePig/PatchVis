@@ -20,6 +20,15 @@ const emptySelection = new Set<string>();
 const patchTools = [ ['point', '点选'], ['box', '框选'], ['add', '新增 Patch'] ] as const;
 const sideTabs = [ ['edit', '编辑栏'], ['detail', 'Patch 详情'] ] as const;
 
+type OperationRequest = () => Promise<CoordinateOperation>;
+
+// Only a failure of this particular submission may replay its request.
+class OperationFailure extends Error {
+  constructor(failure: unknown, readonly request: OperationRequest) {
+    super(errorMessage(failure));
+  }
+}
+
 export function CoordinateWorkbench({ server, chooseService }: { server: ServerProfile; chooseService: () => void }) {
   const api = useApi(), client = useQueryClient();
   const [wid, setWid] = useState<string | null>(null), [creating, setCreating] = useState(false), [mode, setMode] = useState<'patch' | 'slide'>('patch');
@@ -102,7 +111,8 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const [backgroundMode, setBackgroundMode] = useState<'hidden' | 'alpha' | 'checker'>('alpha'), [backgroundAlpha, setBackgroundAlpha] = useState(.3);
   const [filter, setFilter] = useState(emptyCoordinateFilter), [draft, setDraft] = useState(emptyCoordinateFilter);
   const [roi, setRoi] = useState<SplitOptions['roi']>(), [batchPolicy, setBatchPolicy] = useState<'skip' | 'keep'>('skip');
-  const [operation, setOperation] = useState<CoordinateOperation | null>(null), [operationLabel, setOperationLabel] = useState(''), [lastRequest, setLastRequest] = useState<(() => Promise<CoordinateOperation>) | null>(null);
+  const [operation, setOperation] = useState<CoordinateOperation | null>(null), [operationLabel, setOperationLabel] = useState('');
+  const [lastRequest, setLastRequest] = useState<OperationRequest | null>(null);
   const [notice, setNotice] = useState(''), [deleteConfirm, setDeleteConfirm] = useState<string[] | null>(null);
   const [rowList, setRowList] = useState(false), [rowPage, setRowPage] = useState(0);
   const initialized = useRef<typeof openedCollection>(null), previousRows = useRef<CoordinateRow[]>([]), handled = useRef<string | null>(null), submitLock = useRef(false);
@@ -170,10 +180,18 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const refresh = useCallback(async () => {
     await Promise.all([client.invalidateQueries({ queryKey: ['coordinate-rows', wid, cid] }), client.invalidateQueries({ queryKey: ['coordinate-collection', wid, cid] }), client.invalidateQueries({ queryKey: ['coordinate-collections', wid] })]);
   }, [client, wid, cid]);
-  const start = useCallback(async (request: () => Promise<CoordinateOperation>, label: string) => {
+  const start = useCallback(async (request: OperationRequest, label: string) => {
     if (submitLock.current) return;
     submitLock.current = true; setNotice(''); setOperation(null); setLastRequest(() => request); setOperationLabel(label);
-    await action.run(async () => { const result = await request(); handled.current = null; setOperation(result); });
+    await action.run(async () => {
+      try {
+        const result = await request();
+        handled.current = null;
+        setOperation(result);
+      } catch (failure) {
+        throw new OperationFailure(failure, request);
+      }
+    });
     submitLock.current = false;
   }, [action.run]);
   const openCollection = useCallback((id: string) => {
@@ -196,7 +214,11 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   useEffect(() => {
     if (!liveOperation || activeOperation(liveOperation) || handled.current === liveOperation.operation_id) return;
     handled.current = liveOperation.operation_id;
-    if (liveOperation.state === 'failed') { action.setError(new Error(liveOperation.error || '操作失败，可重试')); return; }
+    if (liveOperation.state === 'failed') {
+      const reason = liveOperation.error || '操作失败，可重试';
+      action.setError(lastRequest ? new OperationFailure(reason, lastRequest) : new Error(reason));
+      return;
+    }
     if (liveOperation.state === 'cancelled') { setNotice('操作已取消，未完成结果不会作为成功空集合显示。'); return; }
     const result = liveOperation.result;
     if (result?.collection || result?.collections?.length) {
@@ -221,7 +243,8 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     if (result?.saved_path) { setNotice(`H5 已另存：${result.saved_path}${result.skipped_count ? `（明确跳过 ${result.skipped_count} 个异常行）` : ''}`); setExportTarget(null); }
     if (result?.collections?.length === 0 && !result.errors?.length) setNotice('清单中没有匹配的坐标文件。');
     void client.invalidateQueries({ queryKey: ['coordinate-collections', wid] });
-  }, [liveOperation, api.base, client, wid, refresh, openCollection]);
+  }, [liveOperation, lastRequest, api.base, client, wid, refresh, openCollection]);
+  const failedRequest = action.error instanceof OperationFailure ? action.error.request : null;
   const focused = rows.find(row => row.patch_id === focus) ?? null;
   const hits = useMemo(() => matchingRows(rows, filter), [rows, filter]);
   const pick = (id: string, modifiers = { toggle: false, range: false }) => {
@@ -383,11 +406,10 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
           onRoi={rect => { setRoi(rect); setTool('point'); }}
         >
           {connectionError}
-          <ErrorNotice error={action.error || detail.error || rowsQuery.error || poll.error} retry={() => {
-            if (poll.error) void poll.refetch();
-            else if (lastRequest && liveOperation?.state === 'failed') void start(lastRequest, operationLabel);
-            else void refresh();
-          }} />
+          <ErrorNotice error={action.error} dismiss={() => action.setError(null)}
+            retry={failedRequest ? () => { void start(failedRequest, operationLabel); } : undefined} />
+          <ErrorNotice error={poll.error} retry={() => { void poll.refetch(); }} />
+          <ErrorNotice error={detail.error || rowsQuery.error} retry={() => { void refresh(); }} />
           {notice && <div className="coordinate-notice"><p role="status">{notice}</p>
             <button type="button" aria-label="关闭通知" onClick={() => setNotice('')}>×</button>
           </div>}

@@ -34,21 +34,30 @@ async function openWorkbench(page: Page) {
     if (path.endsWith('/zoom.dzi')) return route.fulfill({ contentType: 'application/xml',
       body: '<Image xmlns="http://schemas.microsoft.com/deepzoom/2008" TileSize="256" Overlap="0" Format="png"><Size Width="256" Height="256"/></Image>' });
     if (path.endsWith('/thumbnail') || path.endsWith('.png')) return route.fulfill({
-      contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'),
+      // Solid 256 x 256 PNG, matching the DZI tile size.
+      contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAQAAAAEAAQAAAAB0CZXLAAAAH0lEQVR4nO3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAvg0hAAAB8Wch7gAAAABJRU5ErkJggg==', 'base64'),
     });
     return route.fulfill({ status: 404 });
   });
   await page.goto('/');
   await expect(page.getByRole('button', { name: '点选' })).toBeEnabled();
-  await expect(page.getByTestId('coordinate-viewer')).toBeVisible();
+  await expect(page.getByTestId('coordinate-viewer')).toHaveAttribute('data-ready', 'true');
 }
 
 test('messages and progress leave the WSI viewport in place', async ({ page }) => {
   await openWorkbench(page);
   const viewer = page.getByTestId('coordinate-viewer');
   const before = await viewer.boundingBox();
+  const service = page.getByTestId('service-button');
+  const serviceColors = () => service.evaluate(el => {
+    const style = getComputedStyle(el);
+    return [style.backgroundColor, style.color];
+  });
+  const idleColors = await serviceColors();
   await page.getByRole('button', { name: '重读批量清单' }).click();
   await expect(page.getByRole('progressbar')).toBeVisible();
+  await expect(service).toBeDisabled();
+  expect.soft(await serviceColors()).toEqual(idleColors);
   expect.soft(await viewer.boundingBox()).toEqual(before);
   await page.getByRole('button', { name: '取消操作' }).click();
   await expect(page.getByText(/操作已取消/)).toBeVisible();
@@ -61,6 +70,47 @@ test('messages and progress leave the WSI viewport in place', async ({ page }) =
   expect(await viewer.boundingBox()).toEqual(before);
   await page.getByRole('button', { name: '重试', exact: true }).click();
   await expect(page.getByText(/测试读取失败/)).toHaveCount(0);
+  expect(await viewer.boundingBox()).toEqual(before);
+});
+
+test('a narrow rail keeps the viewer in place during a failed list refresh and recovery', async ({ page }) => {
+  // Keep both the left rail and the refresh button in view to exclude browser auto-scroll.
+  await page.setViewportSize({ width: 560, height: 1600 });
+  await openWorkbench(page);
+  const viewer = page.getByTestId('coordinate-viewer');
+  const before = await viewer.boundingBox();
+  await page.route('**/coordinate-collections', route => route.fulfill({
+    status: 500, json: { detail: '集合列表错误' },
+  }), { times: 1 });
+  await page.getByRole('button', { name: '刷新集合' }).click();
+  await expect(page.getByText(/集合列表错误/)).toBeVisible();
+  expect.soft(await viewer.boundingBox()).toEqual(before);
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await expect(page.getByText(/集合列表错误/)).toHaveCount(0);
+  expect(await viewer.boundingBox()).toEqual(before);
+});
+
+test('failed submissions retry the same operation, unrelated errors can be dismissed', async ({ page }) => {
+  await openWorkbench(page);
+  const viewer = page.getByTestId('coordinate-viewer');
+  const before = await viewer.boundingBox();
+  await page.route('**/coordinate-collections/discover', route => route.fulfill({
+    status: 500, json: { detail: '清单读取失败' },
+  }), { times: 1 });
+  await page.getByRole('button', { name: '重读批量清单' }).click();
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText('清单读取失败');
+  await alert.getByRole('button', { name: '重试' }).click();
+  await expect(page.getByRole('progressbar')).toBeVisible();
+  await page.getByRole('button', { name: '取消操作' }).click();
+  await page.getByRole('button', { name: '关闭通知' }).click();
+  await page.route('**/draft/delete', route => route.fulfill({ status: 404 }));
+  await page.getByRole('button', { name: /删除所选/ }).click();
+  await page.getByRole('button', { name: /确认删除/ }).click();
+  await expect(alert).toContainText('404');
+  await expect(alert.getByRole('button', { name: '重试' })).toHaveCount(0);
+  await alert.getByRole('button', { name: '关闭错误' }).click();
+  await expect(alert).toHaveCount(0);
   expect(await viewer.boundingBox()).toEqual(before);
 });
 
