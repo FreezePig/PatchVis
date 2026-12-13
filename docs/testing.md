@@ -1,6 +1,6 @@
 # 测试环境与复现
 
-当前坐标工作流由后端集成测试、前端组件测试和浏览器布局回归覆盖。浏览器验收的已有记录与默认 Playwright 入口见下文。
+当前坐标工作流由后端集成测试、前端组件测试和浏览器回归覆盖。浏览器验收的已有记录与默认 Playwright 入口见下文。
 
 | 层 | 工具/入口 | 检查对象 |
 |---|---|---|
@@ -17,11 +17,18 @@ Python 使用项目 `.venv`，Node 使用 `frontend/node_modules`；锁文件固
 
 坐标闭环使用 [`coordinate_fixture.py`](../scripts/coordinate_fixture.py) 生成合成 WSI 与 H5，并用独立的服务数据目录和允许根。首版浏览器夹具 `frontend/e2e/helpers/workspace.ts` 则使用公开的工作区、上传、导入和视图 API 构造历史测试数据。
 
-## 坐标工作台布局回归
+## 打开输入与坐标工作台布局回归
 
-先执行 `npm --prefix frontend run dev`，在另一个终端执行 `npm --prefix frontend run test:e2e -- e2e/coordinate-layout.spec.ts`。默认连接本机 5173 端口，其他端口可通过 `PATCHVIS_BASE_URL` 指定。默认使用 Playwright Chromium，使用本机 Edge 时可在 PowerShell 中先执行 `$env:PATCHVIS_BROWSER_CHANNEL = "msedge"`。
+在项目根目录执行 `npm --prefix frontend run dev`，再从另一个终端运行以下两组规格。默认连接本机 5173 端口，其他地址可通过 `PATCHVIS_BASE_URL` 指定。默认使用 Playwright Chromium，使用本机 Edge 时可在 PowerShell 中先执行 `$env:PATCHVIS_BROWSER_CHANNEL = "msedge"`。
 
-[布局用例](../frontend/e2e/coordinate-layout.spec.ts) 在浏览器中加载实际应用和 OpenSeadragon，拦截服务请求并返回合成切片与坐标。检查最小栏宽、大编号、分隔线、两种模式的缩放入口、长名称和临时消息前后的视口边界。该组用例无需连接真实服务，实际 WSI 解码与 H5 持久化另行验证。
+```sh
+npm --prefix frontend run test:e2e -- e2e/open-inputs.spec.ts e2e/coordinate-layout.spec.ts
+```
+
+- [输入用例](../frontend/e2e/open-inputs.spec.ts) 从空白页和已有工作区操作「打开文件」「打开工作区」。检查取消本机选择后可重试、单张 WSI 直接进入切片模式、切换服务器后通过代理打开 WSI 与 H5，以及有无清单时的目录行为。窄屏检查长文件名和路径是否造成横向溢出。
+- [布局用例](../frontend/e2e/coordinate-layout.spec.ts) 检查最小栏宽、大编号、分隔线、两种模式的缩放入口、长名称和临时消息前后的视口边界。
+
+两组用例都在浏览器中加载实际应用和 OpenSeadragon，拦截服务请求并返回合成切片与坐标。系统选择框用接口响应模拟。无需启动后端或访问真实服务器。目录授权、取消后数据库状态与路径校验见 [本机选择测试](../backend/tests/test_native_picker.py) 和 [直接打开测试](../backend/tests/test_direct_open.py)。真实系统弹窗、WSI 解码与 H5 持久化需要另行验证。
 
 ## 命令
 

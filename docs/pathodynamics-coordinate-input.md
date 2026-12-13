@@ -6,9 +6,9 @@ PatchVis 直接读取 `02_extract_coordinates.py` 生成的原始坐标 H5，无
 
 选用上游任务状态为 `completed` 或 `empty`、已经停止写入的 `mpp_*.h5`。上游 `tables/coordinates_<time>.csv` 是任务索引，实际输入是其中 `coords_path` 指向的 H5。特征、组织 mask、预测结果 H5 不属于本协议。
 
-单张模式在“打开 WSI / H5”中选择一张 WSI 和一个或多个 H5，无需 JSON，信任用户选定的对应关系并检查几何与尺度。`image_uid` 必须非空，原样保留；不从 WSI 读取该 UID，也不要求与文件名相同。
+确认当前来源后，点击「打开文件」，选择一张 WSI 和一个或多个 H5。单张打开会跳过同目录的清单，按所选关系检查几何与尺度。`image_uid` 必须非空，原样保留。PatchVis 不从 WSI 读取该 UID，也不要求与文件名相同。
 
-批量模式在工作区根目录提供：
+批量打开时，点击「打开工作区」并选择含 `patchvis.json` 的目录。清单示例如下。
 
 ```json
 {
