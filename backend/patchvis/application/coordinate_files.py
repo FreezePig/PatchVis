@@ -7,11 +7,11 @@ from pathlib import Path
 import re
 
 from patchvis.application.directories import hidden_directory
+from patchvis.application.inputs import H5_EXTENSIONS
 from patchvis.domain.errors import AppError
 from patchvis.infrastructure.imaging import SLIDE_EXTENSIONS
 from patchvis.infrastructure.resources import fingerprint
 
-H5_EXTENSIONS = {".h5", ".hdf5"}
 MPP_SUFFIX = re.compile(r"_mpp_\d+(?:(?:p|\.)\d+)?\Z")
 
 

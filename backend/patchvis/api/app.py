@@ -443,7 +443,7 @@ def create_app(settings: Settings | None = None):
         assets = config.frontend_dist / "assets"
         if assets.is_dir():
             app.mount("/assets", StaticFiles(directory=assets), name="assets")
-        @app.get("/{path:path}")
+        @app.get("/{path:path}", include_in_schema=False)
         def frontend(path: str):
             if path.startswith("api/"):
                 raise AppError("not_found", "API endpoint not found", 404)

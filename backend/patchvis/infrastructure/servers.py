@@ -61,6 +61,8 @@ def proxy_path(rest):
         raise AppError("invalid_proxy_path", "Proxy path must be a relative API path without traversal", 403)
     if rest.split("/", 1)[0].casefold() == "servers":
         raise AppError("invalid_proxy_path", "Service registries and nested service proxies cannot be proxied", 403)
+    if rest.casefold() == "filesystem/pick":
+        raise AppError("invalid_proxy_path", "Native dialogs require the local service", 403)
     return rest
 
 
@@ -229,7 +231,7 @@ class ServerRegistry:
             # data directory. Check its persistent identity before each write;
             # GET/HEAD image traffic does not pay for another handshake.
             await self.verify(record["endpoint"], record["token"], record["service_id"])
-        headers = {**headers, "Authorization": f"Bearer {record['token']}"}
+        headers = {**headers, "Authorization": f"Bearer {record['token']}", "X-PatchVis-Proxy": "1"}
         response = await self._send(httpx.Request(method, target, headers=headers, content=content), stream=True)
         if response.is_redirect and response.status_code != 304:
             await response.aclose()

@@ -24,8 +24,8 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
 
 
-@pytest.fixture
-def patch_files(input_images):
+@pytest.fixture(name="patch_files")
+def make_patch_files(input_images):
     # Enough height for a 512² footprint and an actual native 2x pyramid level.
     slide = np.tile(input_images.slide, (2, 1, 1))
     with tifffile.TiffWriter(input_images.root / "slide.tif") as writer:

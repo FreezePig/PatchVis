@@ -17,7 +17,7 @@ from conftest import API, Workspace, error, image_array, ok
 from test_directory_workspaces import wait_scan
 from test_patch_workspaces import (
     assert_no_automatic_patch_intake, import_canonical, legacy_coordinate_case,
-    legacy_coordinate_parts, open_directory_workspace, patch_files as patch_files, write_json,
+    legacy_coordinate_parts, make_patch_files as make_patch_files, open_directory_workspace, write_json,
 )
 from patchvis.application import pathodynamics_h5 as h5
 from patchvis.application.workspace_manifests import WorkspaceManifests

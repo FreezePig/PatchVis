@@ -71,6 +71,15 @@ class AllowedRoots:
         except (OSError, ValueError, RuntimeError, TypeError) as exc:
             raise AppError("invalid_input", "Invalid allowed directory path", 422) from exc
 
+    def grant_session(self, root, expected):
+        """Add only the directory confirmed on this desktop. Never update settings."""
+        with self._lock:
+            if self.snapshot is not expected or expected.source not in {"startup", "session"}:
+                raise AppError("allowed_roots_conflict", "Directory policy changed. Select the files again.", 409)
+            if len(expected.roots) >= 64:
+                raise AppError("directory_limit", "Too many allowed directories in this session", 422)
+            self._policy = RootPolicy((*expected.roots, root), expected.revision + 1, "session")
+
     def replace(self, roots, expected_revision):
         # Filesystem validation can be slow; readers never acquire this lock.
         normalized = tuple(dict.fromkeys(self._validate(raw) for raw in roots))

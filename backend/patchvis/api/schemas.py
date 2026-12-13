@@ -51,10 +51,43 @@ class DirectoryListing(BaseModel):
     directories: list[DirectoryEntry]
 
 
+class InputFile(DirectoryEntry):
+    kind: Literal["slide", "h5"]
+
+
+class InputListing(DirectoryListing):
+    files: list[InputFile]
+
+
+InputPath = Annotated[str, Field(min_length=1, max_length=32767, strict=True)]
+
+
+class OpenDirectory(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    directory: InputPath
+
+
+class OpenFiles(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    wsi: InputPath
+    h5: list[InputPath] = Field(max_length=5000)
+
+
+class PickInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: Literal["files", "directory"]
+
+
+class OpenResult(BaseModel):
+    workspace: WorkspaceRecord
+    wsi: str | None
+    h5: list[str]
+
+
 class AllowedRootsRecord(BaseModel):
     roots: list[str]
     revision: int = Field(ge=0)
-    source: Literal["startup", "saved", "file"]
+    source: Literal["startup", "saved", "file", "session"]
     management_enabled: bool
 
 
@@ -117,6 +150,8 @@ class DirectoryWorkspaceResult(BaseModel):
 class ServiceCapabilities(BaseModel):
     directory_browser: bool
     directory_workspaces: bool
+    direct_open: bool = False
+    native_picker: bool = False
     patch_workspaces: bool
     pathodynamics_h5: bool = False
     coordinate_collections: bool = False

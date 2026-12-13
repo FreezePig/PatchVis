@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import threading
 
+from patchvis.application.inputs import input_kind, input_path, pick_inputs, select_inputs
 from patchvis.domain.errors import AppError
 from patchvis.infrastructure.database import dumps, loads
 from patchvis.infrastructure.imaging import SLIDE_EXTENSIONS
@@ -34,6 +35,7 @@ class DirectoryWorkspaces:
         self.jobs = jobs
         self.wake, self.stopping = threading.Event(), threading.Event()
         self.thread = None
+        self._picker = threading.Lock()
 
     def directory(self, raw):
         if not isinstance(raw, str) or not raw.strip():
@@ -49,7 +51,7 @@ class DirectoryWorkspaces:
             raise AppError("root_not_allowed", "Directory must be inside a configured allowed data root", 403)
         return root
 
-    def browse(self, path=None):
+    def browse(self, path=None, *, inputs=False):
         roots = []
         for configured in self.resources.root_access.snapshot.roots:
             try:
@@ -58,9 +60,11 @@ class DirectoryWorkspaces:
                 continue
             roots.append({"name": root.name or str(root), "path": str(root)})
         result = {"path": None, "parent": None, "roots": roots, "directories": []}
+        if inputs:
+            result["files"] = []
         if path is None:
             return result
-        root = self.directory(path)
+        root = input_path(path, self.resources.root_access.snapshot.roots) if inputs else self.directory(path)
         parent = root.parent
         result.update(path=str(root), parent=str(parent) if parent != root and any(
             parent.is_relative_to(allowed) for allowed in self.resources.root_access.snapshot.roots) else None)
@@ -72,15 +76,24 @@ class DirectoryWorkspaces:
                     if hidden_directory(entry.name):
                         continue
                     try:
+                        if inputs and entry.is_file(follow_symlinks=False):
+                            child = Path(entry.path)
+                            kind = input_kind(child)
+                            if kind:
+                                result["files"].append({"name": entry.name, "path": str(child), "kind": kind})
+                            continue
                         if not entry.is_dir():
                             continue
                         child = self.directory(entry.path)
+                        if inputs and child != Path(entry.path):
+                            continue
                     except (AppError, OSError):
                         continue
                     result["directories"].append({"name": entry.name, "path": str(child)})
         except OSError as exc:
             raise AppError("resource_unavailable", "Directory cannot be listed", 403) from exc
-        result["directories"].sort(key=lambda item: (item["name"].casefold(), item["path"]))
+        for items in (result["directories"], result.get("files", [])):
+            items.sort(key=lambda item: (item["name"].casefold(), item["path"]))
         return result
 
     @staticmethod
@@ -100,19 +113,56 @@ class DirectoryWorkspaces:
         db.execute("INSERT OR REPLACE INTO directory_scans VALUES (?,?,?)", (wid, "queued", dumps(scan)))
         return scan
 
-    def create(self, name, raw):
-        name, root = self._name(name), self.directory(raw)
+    def _insert(self, db, name, root):
         wid = new_id("workspace")
         source = {"source_id": DIRECTORY_SOURCE, "name": root.name or str(root),
                   "kind": "filesystem", "root_alias": root.name}
+        db.execute("INSERT INTO workspaces VALUES (?,?,?,'ready',NULL)", (wid, name, self.catalog.service_id))
+        db.execute("INSERT INTO sources VALUES (?,?,?,?)",
+                   (wid, DIRECTORY_SOURCE, dumps(source), dumps({"root_path": str(root)})))
+        return wid, source
+
+    def create(self, name, raw):
+        name, root = self._name(name), self.directory(raw)
         def save(db):
-            db.execute("INSERT INTO workspaces VALUES (?,?,?,'ready',NULL)", (wid, name, self.catalog.service_id))
-            db.execute("INSERT INTO sources VALUES (?,?,?,?)",
-                       (wid, DIRECTORY_SOURCE, dumps(source), dumps({"root_path": str(root)})))
-            return self._queue(db, wid)
-        scan = self.db.write(save)
+            wid, source = self._insert(db, name, root)
+            return wid, source, self._queue(db, wid)
+        wid, source, scan = self.db.write(save)
         self.wake.set()
         return {"workspace": self.catalog.workspace(wid), "source": {**source, "connected": True}, "discovery": scan}
+
+    def open(self, **body):
+        selection = select_inputs(self.resources.root_access.snapshot.roots, self.settings.discovery_files, **body)
+        return self._open(selection)
+
+    def pick(self, kind):
+        if not self._picker.acquire(blocking=False):
+            raise AppError("busy_retryable", "A native dialog is already open", 409, True)
+        try:
+            selection = pick_inputs(kind, self.resources.root_access, self.settings.discovery_files)
+            return self._open(selection) if selection else None
+        finally:
+            self._picker.release()
+
+    def _open(self, selection):
+        root = selection.root
+        def save(db):
+            # BEGIN IMMEDIATE serializes lookup and insert, including concurrent
+            # first opens. Only compare stored canonical paths under this lock.
+            if not any(root.is_relative_to(parent) for parent in self.resources.root_access.snapshot.roots):
+                raise AppError("root_not_allowed", "Directory is no longer allowed", 403)
+            rows = db.execute(self.catalog._workspace_select() + " WHERE w.state='ready' ORDER BY w.rowid")
+            wid = next((r["workspace_id"] for r in rows if r["directory"] and Path(r["directory"]) == root), None)
+            if wid is None:
+                wid, _ = self._insert(db, (root.name or str(root))[:200], root)
+            if selection.wsi is None:
+                self._queue(db, wid)
+            return wid
+
+        wid = self.db.write(save)
+        if selection.wsi is None:
+            self.wake.set()
+        return {"workspace": self.catalog.workspace(wid), "wsi": selection.wsi, "h5": selection.h5}
 
     def get(self, wid):
         self.catalog.workspace(wid)
