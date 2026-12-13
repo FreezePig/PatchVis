@@ -2,14 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, errorMessage, imageBlob } from '../api/client';
 import { coordinateApi, type CoordinateCollection, type CoordinateOperation, type CoordinateRow, type SplitOptions } from '../api/coordinates';
-import { useApi } from '../api/service-context';
-import type { Resource, ServerProfile, SlideRef, Workspace } from '../api/types';
+import { sourceName, useApi } from '../api/service-context';
+import type { OpenKind, OpenResult, Resource, ServerProfile, SlideRef, Workspace } from '../api/types';
 import { emptyCoordinateFilter, matchingRows, pickCoordinate, reconcileSelection, rowFields } from '../state/coordinate-selection';
 import type { CoordinateViewRequest } from './CoordinateCanvas';
 import { CoordinateCollectionActions } from './CoordinateCollectionActions';
-import { CoordinateExport, CoordinateOpen, CoordinateSplit } from './CoordinateInputs';
+import { CoordinateExport, CoordinateSplit } from './CoordinateInputs';
 import { CoordinatePanelHandle } from './CoordinatePanelHandle';
-import { NewDirectoryWorkspace } from './DirectoryWorkspace';
+import { OpenDialog } from './DirectoryWorkspace';
 import { Empty, ErrorNotice, Modal, ReadonlyData, submit, useAction } from './shared';
 
 const CoordinateCanvas = lazy(() => import('./CoordinateCanvas').then(module => ({ default: module.CoordinateCanvas })));
@@ -29,13 +29,20 @@ class OperationFailure extends Error {
   }
 }
 
+interface OpenSession {
+  slide?: Resource;
+  wsi?: string | null;
+  job?: { request: OperationRequest; operation: CoordinateOperation; label: string };
+}
+
 export function CoordinateWorkbench({ server, chooseService }: { server: ServerProfile; chooseService: () => void }) {
   const api = useApi(), client = useQueryClient();
-  const [wid, setWid] = useState<string | null>(null), [creating, setCreating] = useState(false), [mode, setMode] = useState<'patch' | 'slide'>('patch');
-  const [busy, setBusy] = useState(false), [autoBatch, setAutoBatch] = useState<string | null>(null);
-  const health = useQuery({ queryKey: ['coordinate-health'], queryFn: async ({ signal }) => {
+  const [wid, setWid] = useState<string | null>(null), [opening, setOpening] = useState<OpenKind | null>(null);
+  const [mode, setMode] = useState<'patch' | 'slide'>('patch'), [busy, setBusy] = useState(false);
+  const [session, setSession] = useState<{ revision: number; initial?: OpenSession }>({ revision: 0 });
+  const health = useQuery({ queryKey: ['coordinate-health', server.service_id], queryFn: async ({ signal }) => {
     const info = await api.serviceInfo(signal);
-    if (server.kind === 'remote' && info.service_id !== server.service_id) throw new ApiError(409, { code: 'provider_changed', message: '服务身份已改变，请重新核对连接配置。' });
+    if (server.kind === 'remote' && (!server.service_id || info.service_id !== server.service_id)) throw new ApiError(409, { code: 'provider_changed', message: '服务身份已改变，请重新核对连接配置。' });
     return info;
   }, refetchInterval: 15000, retry: false });
   const workspaces = useQuery({ queryKey: ['workspaces'], enabled: health.isSuccess, queryFn: ({ signal }) => api.workspaces(signal), retry: false });
@@ -47,45 +54,99 @@ export function CoordinateWorkbench({ server, chooseService }: { server: ServerP
     const available = workspaces.data.items.filter(item => item.state === 'ready' && item.directory);
     setWid((available.find(item => item.workspace_id === previous) ?? available[0])?.workspace_id ?? null);
   }, [workspaces.data, wid, storageKey]);
-  const selectWorkspace = (id: string) => {
-    setWid(id); setMode('patch');
+  const selectWorkspace = (id: string, initial?: OpenSession) => {
+    setWid(id);
+    setMode(initial && !initial.job ? 'slide' : 'patch');
+    // An explicit open, including in the same directory, starts a fresh editing session.
+    setSession(previous => ({ revision: previous.revision + 1, initial }));
     try { localStorage.setItem(storageKey, id); } catch { /* optional browser storage */ }
   };
-  const selectedWorkspace = workspaces.data?.items.find(item => item.workspace_id === wid);
+  const opened = async ({ workspace, wsi, h5 }: OpenResult, policy: 'skip' | 'keep') => {
+    const ca = coordinateApi(api), id = workspace.workspace_id;
+    const initial: OpenSession = { wsi };
+    // Submit once from the user's confirmation, never from a mount effect.
+    if (wsi && h5.length) {
+      const request = () => ca.open(id, wsi, h5, policy);
+      initial.job = { request, operation: await request(), label: '读取 WSI / H5' };
+    } else if (wsi) {
+      if (!workspace.directory_source_id) throw new Error('工作区没有可用的文件来源。');
+      initial.slide = await api.register(id, workspace.directory_source_id, { kind: 'slide', relative_locator: wsi });
+    } else {
+      const listing = await ca.files(id);
+      if (listing.files.some(file => file.kind === 'manifest')) {
+        const request = () => ca.batch(id, 'skip');
+        initial.job = { request, operation: await request(), label: '读取批量清单' };
+      }
+    }
+    await client.cancelQueries({ queryKey: ['workspaces'] });
+    client.setQueryData<{ items: Workspace[] }>(['workspaces'], previous => ({
+      items: [...(previous?.items.filter(item => item.workspace_id !== id) ?? []), workspace],
+    }));
+    setOpening(null);
+    selectWorkspace(id, initial);
+  };
+  const directories = workspaces.data?.items.filter(item => item.directory) ?? [];
+  const nameCounts = new Map<string, number>();
+  for (const item of directories) nameCounts.set(item.name, (nameCounts.get(item.name) ?? 0) + 1);
+  const selectedWorkspace = directories.find(item => item.workspace_id === wid);
   const supported = health.data?.capabilities.coordinate_collections === true;
+  const ready = supported && health.isSuccess && workspaces.isSuccess;
   const connectionError = <ErrorNotice error={health.error || workspaces.error} retry={() => { void health.refetch(); void workspaces.refetch(); }} />;
+  const active = selectedWorkspace && supported;
+  const actions = <div className="open-buttons" role="group" aria-label="打开数据">
+    <button type="button" disabled={!ready || busy} onClick={() => setOpening('files')}>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6 M9 17h4" /></svg>
+      打开文件
+    </button>
+    <button type="button" disabled={!ready || busy} onClick={() => setOpening('directory')}>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 19V5h8l3 3h8v3 M2 19h18l2-8H5z" /></svg>
+      打开工作区
+    </button>
+  </div>;
   return <div className="app-shell coordinate-app">
     <a className="skip-link" href="#main-content">跳到空间画布</a>
-    <header className="app-header">
+    <header className={`app-header${active ? '' : ' app-header-empty'}`}>
       <div className="brand"><span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span>PatchVis</div>
-      <div className="mode-switch" role="group" aria-label="浏览模式">
-        <button type="button" data-testid="mode-patch" aria-pressed={mode === 'patch'} disabled={busy} onClick={() => setMode('patch')}>图块模式</button>
-        <button type="button" data-testid="mode-slide" aria-pressed={mode === 'slide'} disabled={busy} onClick={() => setMode('slide')}>切片模式</button>
-      </div>
-      <label className="workspace-picker"><span>工作区</span><select aria-label="选择工作区" data-testid="workspace-select" value={wid ?? ''} disabled={busy} onChange={e => { if (e.target.value === '__new__') setCreating(true); else selectWorkspace(e.target.value); }}><option value="" disabled>选择工作区</option><option value="__new__" disabled={!supported}>新建工作区</option>{workspaces.data?.items.filter(item => item.directory).map(item => <option key={item.workspace_id} value={item.workspace_id} disabled={item.state !== 'ready'}>{item.name}</option>)}</select></label>
-      <button type="button" className="connection-button" data-testid="service-button" onClick={chooseService} disabled={busy} title={server.name}>
+      {active && <>
+        <div className="mode-switch" role="group" aria-label="浏览模式">
+          <button type="button" data-testid="mode-patch" aria-pressed={mode === 'patch'} disabled={busy} onClick={() => setMode('patch')}>图块模式</button>
+          <button type="button" data-testid="mode-slide" aria-pressed={mode === 'slide'} disabled={busy} onClick={() => setMode('slide')}>切片模式</button>
+        </div>
+        {actions}
+        <label className="workspace-picker"><span>工作区</span>
+          <select aria-label="选择工作区" data-testid="workspace-select" title={selectedWorkspace?.directory ?? undefined} value={wid ?? ''} disabled={busy} onChange={e => selectWorkspace(e.target.value)}>
+            {directories.map(item => <option key={item.workspace_id} value={item.workspace_id}
+              disabled={item.state !== 'ready'}>{item.name}{nameCounts.get(item.name)! > 1 ? ` · ${item.directory}` : ''}</option>)}
+          </select>
+        </label>
+      </>}
+      <button type="button" className="connection-button" data-testid="service-button" onClick={chooseService} disabled={busy} title={sourceName(server)}>
         <span className={`status-dot ${health.isSuccess ? 'connected' : ''}`} />
-        <span className="connected-service-name">{server.name}</span>
-        <span>{health.isError ? '离线' : health.isSuccess ? '已连接' : '连接中'}</span>
+        <span className="connected-service-name">{sourceName(server)}</span>
+        <span className="connection-status">{health.isError ? '离线' : health.isSuccess ? '已连接' : '连接中'}</span>
+        <span className="change-source">切换来源</span>
       </button>
     </header>
-    {!(selectedWorkspace && supported) && connectionError}
-    {health.isSuccess && !supported && <ErrorNotice error="当前服务尚不支持坐标编辑集合，请更新 PatchVis 后端后重新连接。" />}
-    {selectedWorkspace && supported ? <CoordinateWorkspace key={wid} workspace={selectedWorkspace} mode={mode} setMode={setMode} onBusy={setBusy} connectionError={connectionError}
+    {!active && connectionError}
+    {health.isSuccess && !supported && <ErrorNotice error="当前服务尚不支持坐标编辑集合，请更新 PatchVis 后端或切换来源。" />}
+    {selectedWorkspace && supported ? <CoordinateWorkspace key={`${wid}:${session.revision}`} workspace={selectedWorkspace} mode={mode} setMode={setMode} onBusy={setBusy} connectionError={connectionError}
       nativeSplit={health.data?.capabilities.native_coordinate_split === true} canDeleteCollections={health.data?.capabilities.coordinate_collection_delete === true}
-      autoBatch={autoBatch === wid} batchConsumed={() => setAutoBatch(null)} /> : <main id="main-content" className="coordinate-welcome"><Empty title="打开 WSI 与坐标"><p>选择本地或远程 PatchVis 服务，创建目录工作区，然后选择 WSI + H5；也可以直接从 Slide 生成坐标。</p><button type="button" className="primary" disabled={!supported} onClick={() => setCreating(true)}>新建工作区</button></Empty></main>}
-    {creating && <NewDirectoryWorkspace close={() => setCreating(false)} created={async result => {
-      client.setQueryData<{ items: Workspace[] }>(['workspaces'], previous => ({ items: [...(previous?.items.filter(item => item.workspace_id !== result.workspace.workspace_id) ?? []), result.workspace] }));
-      setCreating(false); selectWorkspace(result.workspace.workspace_id); setAutoBatch(result.workspace.workspace_id);
-      await client.invalidateQueries({ queryKey: ['workspaces'] });
-    }} />}
+      initial={session.initial} /> : <main id="main-content" className="coordinate-welcome">
+        <section><h1>浏览切片与坐标</h1>
+          <p>打开一张 WSI，可同时选择多个 H5。要读取整个目录，请打开工作区。</p>
+          {actions}
+          <p className="small">从{sourceName(server)}直接读取原文件，无需上传或复制。</p>
+        </section>
+      </main>}
+    {opening && health.data && <OpenDialog kind={opening} capabilities={health.data.capabilities} workspace={selectedWorkspace}
+      chooseService={() => { setOpening(null); chooseService(); }} close={() => setOpening(null)} opened={opened} />}
   </div>;
 }
 
-function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, canDeleteCollections, autoBatch, batchConsumed, connectionError }: {
+function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, canDeleteCollections, initial, connectionError }: {
   connectionError: ReactNode;
   workspace: Workspace; mode: 'patch' | 'slide'; setMode: (mode: 'patch' | 'slide') => void; onBusy: (busy: boolean) => void;
-  nativeSplit: boolean; canDeleteCollections: boolean; autoBatch: boolean; batchConsumed: () => void;
+  nativeSplit: boolean; canDeleteCollections: boolean; initial?: OpenSession;
 }) {
   const api = useApi(), ca = useMemo(() => coordinateApi(api), [api]), client = useQueryClient(), wid = workspace.workspace_id;
   const action = useAction();
@@ -95,7 +156,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const homeView = useMemo<CoordinateViewRequest | null>(() => mode === 'patch' && openedCollection ? { kind: 'home' } : null, [mode, openedCollection]);
   const [locatedView, setLocatedView] = useState<{ home: CoordinateViewRequest; request: CoordinateViewRequest } | null>(null);
   const viewRequest = locatedView?.home === homeView ? locatedView.request : homeView;
-  const [slide, setSlide] = useState<Resource | null>(null), [opening, setOpening] = useState(false);
+  const [slide, setSlide] = useState<Resource | null>(initial?.slide ?? null);
   const [slideControlsHost, setSlideControlsHost] = useState<HTMLDivElement | null>(null);
   const [exportTarget, setExportTarget] = useState<{ collection: CoordinateCollection; parentFields: string[] } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CoordinateCollection | null>(null);
@@ -111,8 +172,8 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const [backgroundMode, setBackgroundMode] = useState<'hidden' | 'alpha' | 'checker'>('alpha'), [backgroundAlpha, setBackgroundAlpha] = useState(.3);
   const [filter, setFilter] = useState(emptyCoordinateFilter), [draft, setDraft] = useState(emptyCoordinateFilter);
   const [roi, setRoi] = useState<SplitOptions['roi']>(), [batchPolicy, setBatchPolicy] = useState<'skip' | 'keep'>('skip');
-  const [operation, setOperation] = useState<CoordinateOperation | null>(null), [operationLabel, setOperationLabel] = useState('');
-  const [lastRequest, setLastRequest] = useState<OperationRequest | null>(null);
+  const [operation, setOperation] = useState<CoordinateOperation | null>(initial?.job?.operation ?? null), [operationLabel, setOperationLabel] = useState(initial?.job?.label ?? '');
+  const [lastRequest, setLastRequest] = useState<OperationRequest | null>(() => initial?.job?.request ?? null);
   const [notice, setNotice] = useState(''), [deleteConfirm, setDeleteConfirm] = useState<string[] | null>(null);
   const [rowList, setRowList] = useState(false), [rowPage, setRowPage] = useState(0);
   const initialized = useRef<typeof openedCollection>(null), previousRows = useRef<CoordinateRow[]>([]), handled = useRef<string | null>(null), submitLock = useRef(false);
@@ -150,12 +211,12 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy, onBusy]);
   useEffect(() => {
     const first = collections.data?.items[0];
-    if (!openedCollection && first) setOpenedCollection({ id: first.collection_id });
-  }, [collections.data, openedCollection]);
+    if (!collections.isFetching && collections.isSuccess && mode === 'patch' && !initial?.job && !openedCollection && first) setOpenedCollection({ id: first.collection_id });
+  }, [collections.data, collections.isFetching, collections.isSuccess, openedCollection, mode, initial]);
   useEffect(() => {
-    const first = resources.data?.items.find(item => item.kind === 'slide');
-    if (!slide && first) setSlide(first);
-  }, [resources.data, slide]);
+    const first = resources.data?.items.find(item => item.kind === 'slide' && (!initial?.wsi || item.relative_locator === initial.wsi));
+    if (!slide && first && resources.isSuccess && !resources.isFetching && !discovery.isFetching) setSlide(first);
+  }, [resources.data, resources.isFetching, resources.isSuccess, discovery.isFetching, slide, initial]);
   useEffect(() => {
     if (mode !== 'patch' || !openedCollection) { initialized.current = null; return; }
     if (!rowsReady) return;
@@ -198,19 +259,6 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     // An explicit open starts a new selection even for the current collection.
     setOpenedCollection({ id }); setMode('patch'); setTool('point');
   }, [setMode]);
-  const autoStarted = useRef(false);
-  useEffect(() => {
-    if (!autoBatch || autoStarted.current) return;
-    autoStarted.current = true;
-    const controller = new AbortController();
-    ca.files(wid, '', controller.signal).then(files => {
-      if (controller.signal.aborted) return;
-      batchConsumed();
-      if (files.files.some(file => file.kind === 'manifest')) void start(() => ca.batch(wid, 'skip'), '读取批量清单');
-      else setOpening(true);
-    }).catch(error => { if (!controller.signal.aborted) { action.setError(error); batchConsumed(); } });
-    return () => { controller.abort(); autoStarted.current = false; };
-  }, [autoBatch, ca, wid]);
   useEffect(() => {
     if (!liveOperation || activeOperation(liveOperation) || handled.current === liveOperation.operation_id) return;
     handled.current = liveOperation.operation_id;
@@ -223,7 +271,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     const result = liveOperation.result;
     if (result?.collection || result?.collections?.length) {
       const first = result.collection ?? result.collections![0];
-      openCollection(first.collection_id); setOpening(false); setSideTab('edit');
+      openCollection(first.collection_id); setSideTab('edit');
       void refresh(); void client.invalidateQueries({ queryKey: ['coordinate-slides', wid] });
     }
     if (result?.download_url) {
@@ -301,14 +349,6 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
       await client.invalidateQueries({ queryKey: collectionListKey });
     });
   };
-  const openSlide = async (path: string) => {
-    await action.run(async () => {
-      if (!workspace.directory_source_id) throw new Error('工作区没有可写文件系统来源。');
-      const resource = await api.register(wid, workspace.directory_source_id, { kind: 'slide', relative_locator: path });
-      setSlide(resource); setMode('slide'); setOpening(false); setTool('point'); setRoi(undefined);
-      await client.invalidateQueries({ queryKey: ['coordinate-slides', wid] });
-    });
-  };
   const activeRef = mode === 'patch' ? current?.slide_ref : slide ? slideRef(slide) : null;
   const slideInfo = slideMetadata.data ?? slide;
   const width = mode === 'patch' ? current?.width ?? 0 : slideInfo?.metadata.dimensions_l0?.[0] ?? 0;
@@ -332,17 +372,14 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     <CoordinatePanelHandle side="left" panelId={leftId} width={leftWidth} mode={mode}
       onWidth={value => setLeftWidths(previous => ({ ...previous, [mode]: value }))} />
     <aside id={leftId} className="coordinate-rail" aria-label={mode === 'patch' ? '坐标集合' : 'WSI 浏览'} data-testid="workspace-sidebar" hidden={leftWidth === 0}>
-      <div className="coordinate-rail-actions">
-        <button type="button" className="primary" disabled={busy} onClick={() => { setOperation(null); action.setError(null); setOpening(true); }}>{mode === 'slide' ? '打开 WSI' : '打开 WSI / H5'}</button>
-        {mode === 'patch' && <>
-          <button type="button" disabled={busy} onClick={() => { void start(() => ca.batch(wid, batchPolicy), '读取批量清单'); }}>重读批量清单</button>
-          <label title="重读批量清单时，处理窗口超出 WSI 边界的 H5 坐标。">H5 越界坐标
-            <select aria-label="批量导入时的 H5 越界坐标处理" value={batchPolicy} disabled={busy} onChange={e => setBatchPolicy(e.target.value as 'skip' | 'keep')}>
-              <option value="skip">告警并跳过</option><option value="keep">保留待处理</option>
-            </select>
-          </label>
-        </>}
-      </div>
+      {mode === 'patch' && <div className="coordinate-rail-actions">
+        <button type="button" disabled={busy} onClick={() => { void start(() => ca.batch(wid, batchPolicy), '读取批量清单'); }}>重读批量清单</button>
+        <label title="重读批量清单时，处理窗口超出 WSI 边界的 H5 坐标。">H5 越界坐标
+          <select aria-label="批量导入时的 H5 越界坐标处理" value={batchPolicy} disabled={busy} onChange={e => setBatchPolicy(e.target.value as 'skip' | 'keep')}>
+            <option value="skip">告警并跳过</option><option value="keep">保留待处理</option>
+          </select>
+        </label>
+      </div>}
       <p className="workspace-directory"><span>服务工作目录</span><strong title={workspace.directory ?? ''}>{workspace.directory}</strong></p>
       {mode === 'slide' ? <>
         <div className="slide-controls-slot" ref={setSlideControlsHost} />
@@ -499,7 +536,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
                 <div className="coordinate-selection-tools"><button type="button" disabled={!rowPage} onClick={() => setRowPage(value => value - 1)}>上一页</button><span>{rowPage + 1} / {Math.max(1, Math.ceil(hits.length / 100))}</span><button type="button" disabled={(rowPage + 1) * 100 >= hits.length} onClick={() => setRowPage(value => value + 1)}>下一页</button></div>
               </>}
             </div>
-          </> : <Empty title="请选择一个坐标集合"><p>从左侧打开 H5，或从 Slide 切分生成。</p></Empty>}
+          </> : <Empty title="请选择一个坐标集合"><p>使用「打开文件」选择 WSI 和 H5，或从切片生成。</p></Empty>}
         </div>
         <div id={`${rightId}-detail`} className="coordinate-tab-panel" role="tabpanel"
           aria-labelledby={`${rightId}-detail-tab`} hidden={sideTab !== 'detail'}>
@@ -511,7 +548,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
       {mode === 'slide' && (!nativeSplit
         ? <Empty title="需要更新后端"><p>当前服务需更新后才能按 WSI 原生金字塔层切分。</p></Empty>
         : !slide
-          ? <Empty title="选择一张 WSI"><p>在左侧打开服务工作区内的 WSI。</p></Empty>
+          ? <Empty title="选择一张 WSI"><p>请从左侧列表选择切片，或使用「打开文件」。</p></Empty>
           : <div className="coordinate-tab-panel">
               <ErrorNotice error={slideMetadata.error} retry={() => { void slideMetadata.refetch(); }} />
               {slideMetadata.isPending && <p className="small" role="status">读取当前 WSI 的原生层级…</p>}
@@ -535,7 +572,6 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
         <button type="button" className="danger-button" disabled={busy || !canDeleteCollections} onClick={() => { void confirmCollectionDelete(); }}>确认删除集合</button>
       </div>
     </Modal>}
-    {opening && <CoordinateOpen wid={wid} api={ca} busy={busy} error={action.error || poll.error} operation={liveOperation} cancel={cancelOperation} start={start} openSlide={openSlide} close={() => setOpening(false)} slideOnly={mode === 'slide'} />}
     {exportTarget && <CoordinateExport key={exportTarget.collection.collection_id} collection={exportTarget.collection}
       collections={collections.data?.items ?? []} parentFields={exportTarget.parentFields} busy={busy} error={action.error || poll.error}
       operation={liveOperation} cancel={cancelOperation} start={start} close={() => setExportTarget(null)}

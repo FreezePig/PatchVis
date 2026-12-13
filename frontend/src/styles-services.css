@@ -7,39 +7,36 @@
 .server-select small { grid-column: 2; grid-row: 1; color: var(--selected); font-size: 11px; }
 .server-row > .text-button { flex-shrink: 0; margin-right: 12px; font-size: 13px; }
 .connection-form { border-top: 1px solid var(--border); margin-top: 22px; padding-top: 18px; }
-.connection-form h3 { font-size: 14px; color: var(--navy); }
+.connection-form summary { font-weight: 600; color: var(--navy); }
+.connection-form form { margin-top: 12px; }
 .local-auth { border-top: 1px solid var(--border); margin-top: 22px; padding-top: 16px; color: var(--muted); font-size: 12px; }
-.directory-selection { display: flex; align-items: stretch; gap: 8px; }
-.directory-selection input { flex: 1; min-width: 0; }
-.directory-selection button { flex-shrink: 0; white-space: nowrap; }
+.open-source, .native-picker { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
+.open-source strong { color: var(--navy); overflow-wrap: anywhere; }
+.open-source .text-button { font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
+.open-hint { margin-top: 8px; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.native-picker { margin-top: 16px; }
+.open-actions { margin-top: 16px; }
 .directory-browser { background: #f6f9fb; border: 1px solid var(--border); border-radius: 4px; margin-top: 14px; padding: 14px; }
-.directory-browser-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-.directory-browser-heading strong { color: var(--navy); font-size: 13px; }
-.directory-instructions { margin: 10px 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .directory-manual { margin-top: 14px; font-size: 13px; color: var(--muted); }
 .directory-manual summary { cursor: pointer; }
 .directory-location { display: flex; gap: 8px; margin-top: 12px; }
 .directory-location input { min-width: 0; flex: 1; font-size: 13px; }
 .directory-location button { flex-shrink: 0; font-size: 13px; white-space: nowrap; }
-.directory-navigation { display: flex; gap: 8px; margin: 12px 0; }
+.directory-navigation { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.directory-navigation strong { color: var(--navy); font-size: 13px; }
 .directory-navigation button { font-size: 13px; padding: 5px 9px; }
-.directory-roots { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
+.directory-roots { display: grid; overflow-y: auto; max-height: min(32dvh, 300px); grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
 .directory-roots button { min-width: 0; display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 9px; }
-.directory-roots strong { color: var(--navy); font-size: 13px; }
+.directory-roots strong { overflow-wrap: anywhere; color: var(--navy); font-size: 13px; }
 .directory-roots span { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
-.directory-current { margin-top: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
-.directory-entries { max-height: 230px; overflow-y: auto; list-style: none; padding: 0; margin: 6px 0 10px; }
-.directory-entries button { width: 100%; text-align: left; background: transparent; border: 0; padding: 7px 8px; font-size: 13px; overflow-wrap: anywhere; }
-.directory-entries button:hover { background: #e6eef5; }
-.directory-entries span { color: var(--muted); margin-left: 4px; }
-.directory-confirm { display: flex; justify-content: flex-end; margin-top: 12px; }
+.directory-current { margin: 8px 0; color: var(--navy); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .workspace-directory { padding: 12px 15px; border-bottom: 1px solid var(--border); }
 .workspace-directory > span { display: block; color: var(--muted); font-size: 11px; }
 .workspace-directory strong { display: block; margin-top: 4px; color: var(--navy); font-size: 12px; line-height: 1.6; font-weight: 500; overflow-wrap: anywhere; }
-.workspace-input-guide { margin-top: 16px; padding: 14px; background: #edf3f8; border: 1px solid var(--border); font-size: 12px; }
-.workspace-input-guide > p + p { margin-top: 8px; }
 @media (max-width: 620px) {
   .directory-browser { padding: 10px; }
+  .open-actions { position: sticky; bottom: -20px; background: white; padding: 10px 0; border-top: 1px solid var(--border); gap: 6px; }
+  .open-actions button { font-size: 13px; padding-inline: 8px; }
   .directory-roots { grid-template-columns: minmax(0, 1fr); }
   .directory-location button { padding: 6px; }
   .workspace-directory { padding: 12px 18px; }

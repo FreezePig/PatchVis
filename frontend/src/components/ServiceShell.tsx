@@ -43,6 +43,8 @@ export function ServiceShell({ children }: { children: (server: ServerProfile, c
     }
     setChoosing(false);
   };
+  // Restoring a remote source must wait for its saved service identity.
+  if (activeId !== 'local' && profiles.isPending) return <p role="status">正在读取已保存的来源…</p>;
   return <>
     <ServiceContext.Provider key={activeId} value={{ api: session.api, server: current }}>
       <QueryClientProvider client={session.client}>{children(current, () => setChoosing(true))}</QueryClientProvider>
@@ -56,6 +58,7 @@ function ServiceChooser({ profiles, current, listError, refresh, activate, close
   activate: (server: ServerProfile) => Promise<void>; close: () => void;
 }) {
   const client = useQueryClient(), action = useAction();
+  const [connecting, setConnecting] = useState(false);
   const [editing, setEditing] = useState<ServerProfile | null>(null);
   const [name, setName] = useState(''), [endpoint, setEndpoint] = useState(''), [token, setToken] = useState(''), [localToken, setLocalToken] = useState('');
   const select = (server: ServerProfile) => void action.run(async () => {
@@ -65,14 +68,14 @@ function ServiceChooser({ profiles, current, listError, refresh, activate, close
       throw error;
     }
   });
-  const edit = (server: ServerProfile) => { setEditing(server); setName(server.name); setEndpoint(server.endpoint ?? ''); setToken(''); action.setError(null); };
+  const edit = (server: ServerProfile) => { setConnecting(true); setEditing(server); setName(server.name); setEndpoint(server.endpoint ?? ''); setToken(''); action.setError(null); };
   return <Modal title="选择 PatchVis 服务" close={() => { if (!action.busy) close(); }} wide>
-    <p className="form-description">选择保存工作区和读取目录的服务。远程服务器需要先启动 PatchVis，并能通过服务地址访问。</p>
+    <p className="form-description">选择文件所在的电脑或服务器。工作区和草稿保留在各自的来源中。</p>
     <ErrorNotice error={listError} retry={refresh} />
     <div className="server-list" aria-label="可选服务">
       {profiles.map(server => <div className={`server-row ${current === server.server_id ? 'is-current' : ''}`} key={server.server_id}>
         <button type="button" className="server-select" disabled={action.busy} onClick={() => select(server)}>
-          <strong>{server.name}</strong><span>{server.kind === 'local' ? '当前电脑上的目录与工作区' : server.endpoint}</span>
+          <strong>{server.kind === 'local' ? '本机' : server.name}</strong><span>{server.kind === 'local' ? '当前电脑上的目录与工作区' : server.endpoint}</span>
           {current === server.server_id && <small>当前服务</small>}
         </button>
         {server.kind === 'remote' && <button type="button" className="text-button" disabled={action.busy} onClick={() => edit(server)}>更新连接</button>}
@@ -80,8 +83,8 @@ function ServiceChooser({ profiles, current, listError, refresh, activate, close
     </div>
     <ErrorNotice error={action.error} />
     {action.busy && <p className="small muted" role="status">正在验证服务连接…</p>}
-    <section className="connection-form">
-      <h3>{editing ? `更新 ${editing.name}` : '连接远程服务'}</h3>
+    <details className="connection-form" open={connecting} onToggle={e => setConnecting(e.currentTarget.open)}>
+      <summary>{editing ? `更新 ${editing.name}` : '连接远程服务'}</summary>
       <form onSubmit={submit(() => void action.run(async () => {
         const server = await serversApi.save({ name: name.trim(), endpoint: endpoint.trim(), ...(token ? { token } : {}) }, editing?.server_id);
         setToken('');
@@ -93,7 +96,7 @@ function ServiceChooser({ profiles, current, listError, refresh, activate, close
         <label>远程服务令牌<input type="password" value={token} onChange={e => setToken(e.target.value)} autoComplete="off" placeholder={editing ? '留空保留已保存的令牌' : '服务启用认证时填写'} /></label>
         <div className="form-actions">{editing && <button type="button" disabled={action.busy} onClick={() => { setEditing(null); setName(''); setEndpoint(''); setToken(''); }}>取消更新</button>}<button type="submit" className="primary" disabled={action.busy || !name.trim() || !endpoint.trim()}>{editing ? '保存并连接' : '连接服务'}</button></div>
       </form>
-    </section>
+    </details>
     <details className="local-auth" open={listError instanceof ApiError && listError.status === 401}>
       <summary>本地服务认证</summary>
       <form onSubmit={submit(() => void action.run(async () => { await api.session(localToken); setLocalToken(''); await client.invalidateQueries({ queryKey: ['servers'] }); await activate(LOCAL_SERVER); }))}>

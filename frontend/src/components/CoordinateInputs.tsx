@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import type { CoordinateCollection, CoordinateOperation, CoordinatesApi, SplitOptions } from '../api/coordinates';
+import type { CoordinateCollection, CoordinateOperation, SplitOptions } from '../api/coordinates';
 import type { Resource, SlideRef } from '../api/types';
 import { ErrorNotice, Modal, submit } from './shared';
 
@@ -14,39 +13,6 @@ function OperationFeedback({ operation, cancel }: { operation?: CoordinateOperat
     {!!operation.result?.errors?.length && <div className="coordinate-warning" role="alert">{operation.result.errors.map((item, index) => <p key={index}>{item.path}：{item.message}</p>)}</div>}
   </>;
 }
-export function CoordinateOpen({ wid, api, busy, error, operation, cancel, start, openSlide, close, slideOnly = false }: {
-  wid: string; api: CoordinatesApi; busy: boolean; error: unknown; operation?: CoordinateOperation | null; cancel?: () => void; start: Start;
-  openSlide: (path: string) => Promise<void>; close: () => void; slideOnly?: boolean;
-}) {
-  const [path, setPath] = useState(''), [wsi, setWsi] = useState(''), [h5, setH5] = useState<string[]>([]);
-  const [policy, setPolicy] = useState<'skip' | 'keep'>('skip');
-  const files = useQuery({ queryKey: ['coordinate-files', wid, path], queryFn: ({ signal }) => api.files(wid, path, signal), retry: false });
-  const choices = files.data?.files.filter(file => slideOnly ? file.kind === 'slide' : file.kind !== 'manifest') ?? [];
-  return <Modal title={slideOnly ? '打开 WSI' : '打开 WSI 与 H5'} close={() => { if (!busy) close(); }} wide>
-    {!slideOnly && <p className="form-description">选择当前服务工作区内的一张 WSI 和一个或多个 H5。单张打开信任选定关系；image_uid 原样保留，仅检查坐标与尺度。</p>}
-    <div className="coordinate-file-location"><button type="button" disabled={busy || !path} onClick={() => setPath('')}>工作区根目录</button><button type="button" disabled={busy || files.data?.parent == null} onClick={() => setPath(files.data!.parent!)}>上级目录</button><code>{path || '/'}</code></div>
-    <ErrorNotice error={files.error} retry={() => void files.refetch()} />
-    {files.isPending && <p role="status">读取服务文件…</p>}
-    <div className="coordinate-file-list">
-      {files.data?.directories.map(directory => <button type="button" key={directory.path} disabled={busy} onClick={() => setPath(directory.path)}>文件夹 / {directory.name}</button>)}
-      {choices.map(file => <label key={file.path} className="coordinate-file-choice"><input type={file.kind === 'slide' ? 'radio' : 'checkbox'} name={file.kind === 'slide' ? 'selected-wsi' : undefined} disabled={busy} checked={file.kind === 'slide' ? wsi === file.path : h5.includes(file.path)} onChange={event => {
-        if (file.kind === 'slide') setWsi(file.path);
-        else setH5(previous => event.target.checked ? [...previous, file.path] : previous.filter(item => item !== file.path));
-      }} /><span className="version-chip">{file.kind === 'slide' ? 'WSI' : 'H5'}</span><span>{file.name}</span></label>)}
-      {files.data && !files.data.directories.length && !choices.length && <p className="muted">{slideOnly ? '此目录没有 WSI。' : '此目录没有 WSI 或 H5。'}</p>}
-    </div>
-    <p className="small coordinate-selection-paths">WSI：{wsi || '未选择'}{!slideOnly && <><br />H5：{h5.length ? h5.join('、') : '未选择，可先浏览 Slide'}</>}</p>
-    {!slideOnly && <label>异常坐标处理<select value={policy} disabled={busy} onChange={e => setPolicy(e.target.value as 'skip' | 'keep')}><option value="skip">告警并跳过异常行打开（默认）</option><option value="keep">保留异常行，在画布中删除处理</option></select></label>}
-    <ErrorNotice error={error} />
-    <OperationFeedback operation={operation} cancel={cancel} />
-    <div className="form-actions">
-      <button type="button" disabled={busy} onClick={close}>取消</button>
-      <button type="button" className={slideOnly ? 'primary' : undefined} disabled={busy || !wsi} onClick={() => { void openSlide(wsi); }}>{slideOnly ? '打开 WSI' : '只浏览 WSI'}</button>
-      {!slideOnly && <button type="button" className="primary" disabled={busy || !wsi || !h5.length} onClick={() => { void start(() => api.open(wid, wsi, h5, policy), '读取 WSI / H5'); }}>打开坐标集（{h5.length}）</button>}
-    </div>
-  </Modal>;
-}
-
 export function CoordinateSplit({ resource, slideRef, roi, busy, start, onRoiTool, splitRequest }: {
   resource: Resource; slideRef: SlideRef; roi: SplitOptions['roi']; busy: boolean; start: Start; onRoiTool: () => void;
   splitRequest: (options: SplitOptions) => Promise<CoordinateOperation>;
