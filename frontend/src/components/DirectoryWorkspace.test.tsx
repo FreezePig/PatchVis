@@ -14,19 +14,29 @@ vi.mock('./CoordinateCanvas', () => ({ CoordinateCanvas: (props: CoordinateCanva
 const workspace = { workspace_id: 'w', state: 'ready', directory_source_id: 'source', name: '项目', directory: '/data' };
 const roots = [{ name: '项目', path: '/data' }];
 const slide = (name: string) => ({ kind: 'slide', source_id: 'source', slide_id: name, content_version: 'v', relative_locator: name, metadata: {} });
-const collection = (id: string) => ({ collection_id: id, name: id, slide_ref: slide(id), attrs: {}, warning_count: 0 });
+const collection = (id: string) => ({ collection_id: id, name: id, slide_ref: slide(id === '之前' ? 'A.tif' : 'B.tif'), attrs: {}, warning_count: 0 });
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const click = (name: string | RegExp) => fireEvent.click(button(name));
 const post = (route: string) => requests.filter(r => r.path.endsWith(route) && r.body).map(r => r.body);
 const requests: { path: string; body: unknown }[] = [];
 beforeEach(() => { localStorage.clear(); requests.length = 0; });
 
-function mount({ remote = false, direct = true, existing = false, manifest = false, forbidden = false, duplicateNames = false } = {}) {
+interface Fixtures {
+  remote?: boolean; direct?: boolean; existing?: boolean; manifest?: boolean; forbidden?: boolean; duplicateNames?: boolean;
+  h5Poll?: Promise<Response>;
+  directorySlides?: string[];
+  registered?: string[];
+  discovery?: () => Response;
+}
+
+function mount({ remote = false, direct = true, existing = false, manifest = false, forbidden = false, duplicateNames = false,
+  h5Poll, directorySlides = ['B.tif'], registered = ['A.tif', 'B.tif'], discovery }: Fixtures = {}) {
   const server = remote ? { server_id: 'remote', kind: 'remote' as const, service_id: 'owner', name: 'server211' } : LOCAL_SERVER;
   const bound = remote ? createApi('/api/v1/servers/remote/proxy') : api;
   const choose = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const workspaces = existing ? [workspace] : [];
+  const collections = new Set(['之前', '已选']);
   if (duplicateNames) workspaces.push({ ...workspace, workspace_id: 'other', directory: '/second' },
     { ...workspace, workspace_id: 'unique', name: '其他', directory: '/another' });
   vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
@@ -34,7 +44,7 @@ function mount({ remote = false, direct = true, existing = false, manifest = fal
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ path, body });
     const json = (value: unknown) => Response.json(value);
-    if (path.endsWith('/service')) return json({ service_id: 'owner', capabilities: { coordinate_collections: true, direct_open: direct, native_picker: true } });
+    if (path.endsWith('/service')) return json({ service_id: 'owner', capabilities: { coordinate_collections: true, coordinate_collection_delete: true, direct_open: direct, native_picker: true } });
     if (path.endsWith('/workspaces')) return json({ items: workspaces });
     if (path.endsWith('/filesystem/pick')) return json(null);
     if (path.endsWith('/filesystem/directories') || path.endsWith('/filesystem/inputs')) {
@@ -50,13 +60,16 @@ function mount({ remote = false, direct = true, existing = false, manifest = fal
       return json({ workspace, wsi: body.wsi?.slice(6) ?? null, h5: body.h5?.map((p: string) => p.slice(6)) ?? [] });
     }
     if (path.endsWith('/coordinate-files')) return json({ path: '', parent: null, directories: [], files: [
-      { name: 'B.tif', path: 'B.tif', kind: 'slide' },
+      ...directorySlides.map(name => ({ name, path: name, kind: 'slide' })),
       ...(manifest ? [{ name: 'patchvis.json', path: 'patchvis.json', kind: 'manifest' }] : []),
     ] });
-    if (path.endsWith('/discovery')) return json({ state: 'completed', registered: 2 });
-    if (path.endsWith('/resources')) return json(body ? slide(body.relative_locator) : { items: [slide('A.tif'), slide('B.tif')] });
+    if (path.endsWith('/discovery')) return discovery?.() ?? json({ state: 'completed', registered: directorySlides.length });
+    if (path.endsWith('/resources')) return json(body ? slide(body.relative_locator) : { items: registered.map(slide) });
     if (path.endsWith('/metadata')) return json(slide(path.includes('/B.tif/') ? 'B.tif' : 'A.tif'));
-    if (path.endsWith('/coordinate-collections')) return json({ items: [collection('之前'), collection('已选')] });
+    if (init.method === 'DELETE') return json({ deleted: collections.delete(decodeURIComponent(path.split('/').at(-1)!)) });
+    if (path.endsWith('/coordinate-collections')) return json({ items: [...collections].map(collection) });
+    if (h5Poll && path.endsWith('/coordinate-collections/open')) return json({ operation_id: 'job', state: 'queued', processed: 0, total: 1 });
+    if (h5Poll && path.endsWith('/coordinate-operations/job')) return h5Poll.then(response => response.clone());
     if (path.endsWith('/coordinate-collections/open') || path.endsWith('/discover')) {
       return json({ state: 'completed', operation_id: 'job', result: { collections: [collection('已选')] } });
     }
@@ -109,6 +122,48 @@ it('opens exactly the selected WSI even if the workspace already shows another s
   expect(post('/workspaces/open')).toEqual([{ wsi: '/data/B.tif', h5: [] }]);
   expect(post('/resources')).toEqual([{ kind: 'slide', relative_locator: 'B.tif' }]);
   expect(requests.some(r => r.path.endsWith('/coordinate-files') || r.path.endsWith('/discover'))).toBe(false);
+
+  click('图块模式');
+  expect(button(/^之前/)).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByTestId('url')).not.toHaveTextContent('/slides/A.tif/');
+  expect(screen.queryByRole('button', { name: /删除所选/ })).toBeNull();
+  click('切片模式');
+  expect(screen.getByTestId('url')).toHaveTextContent('/slides/B.tif/');
+  click('图块模式');
+  click(/^已选/);
+  await screen.findByRole('heading', { name: '已选' });
+  expect(screen.getByTestId('url')).toHaveTextContent('/slides/B.tif/');
+  fireEvent.click(within(screen.getByRole('group', { name: '管理坐标集合 已选' })).getByRole('button', { name: '删除集合' }));
+  click('确认删除集合');
+  await screen.findByText('已删除坐标集合「已选」。');
+  expect(button(/^之前/)).toHaveAttribute('aria-pressed', 'false');
+  await waitFor(() => expect(button(/^之前/)).toBeEnabled());
+  click(/^之前/);
+  await screen.findByRole('heading', { name: '之前' });
+  expect(screen.getByTestId('url')).toHaveTextContent('/slides/A.tif/');
+});
+
+it('never falls back to an unrelated draft while H5 loading is pending or after it fails', async () => {
+  let finish!: (response: Response) => void;
+  const h5Poll = new Promise<Response>(resolve => { finish = resolve; });
+  mount({ existing: true, h5Poll });
+  await screen.findByRole('heading', { name: '之前' });
+  const dialog = await browse('打开文件');
+  fireEvent.click(await dialog.findByRole('radio', { name: /B.tif/ }));
+  fireEvent.click(dialog.getByRole('checkbox', { name: /A.h5/ }));
+  click('打开坐标集（1）');
+  await screen.findByRole('progressbar');
+  expect(button(/^之前/)).toBeDisabled();
+  expect(button(/^之前/)).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.queryByRole('button', { name: /删除所选/ })).toBeNull();
+  finish(Response.json({ state: 'failed', operation_id: 'job', error: 'H5 打开失败' }));
+  await screen.findByText('H5 打开失败');
+  expect(button(/^之前/)).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.queryByRole('button', { name: /删除所选/ })).toBeNull();
+  click('切片模式');
+  await screen.findByRole('heading', { name: 'B.tif' });
+  click('图块模式');
+  expect(screen.getByTestId('url')).not.toHaveTextContent('/slides/A.tif/');
 });
 
 it('preserves H5 selections across folders and submits relative paths only to the chosen remote workspace', async () => {
@@ -135,11 +190,62 @@ it.each([false, true])('opens the same directory without prompting for files and
   await screen.findByRole('heading', { name: '之前' });
   const dialog = await browse('打开工作区');
   fireEvent.click(await dialog.findByTestId('use-directory'));
-  await screen.findByRole('heading', { name: manifest ? '已选' : 'A.tif' });
+  await screen.findByRole('heading', { name: manifest ? '已选' : 'B.tif' });
   expect(post('/workspaces/open')).toEqual([{ directory: '/data' }]);
   expect(post('/discover')).toEqual(manifest ? [{ anomaly_policy: 'skip' }] : []);
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByRole('option', { name: '新建工作区' })).toBeNull();
+});
+
+it('refreshes direct children on reopen and leaves moved or nested historical resources out of the list', async () => {
+  const directorySlides = ['A.tif'], registered = ['sub/previous.tif', 'A.tif'];
+  mount({ directorySlides, registered });
+  let dialog = await browse('打开工作区');
+  fireEvent.click(await dialog.findByTestId('use-directory'));
+  await screen.findByRole('heading', { name: 'A.tif' });
+  expect(screen.queryByText('sub/previous.tif')).toBeNull();
+  directorySlides[0] = 'B.tif';
+  registered.push('B.tif');
+  dialog = await browse('打开工作区');
+  fireEvent.click(await dialog.findByTestId('use-directory'));
+  await screen.findByRole('heading', { name: 'B.tif' });
+  expect(screen.queryByText('A.tif')).toBeNull();
+  expect(screen.queryByText('sub/previous.tif')).toBeNull();
+});
+
+it.each([
+  ['completed', '1 个文件识别失败'],
+  ['failed', '目录扫描失败'],
+  ['interrupted', '目录扫描中断'],
+])('reports scan problems alongside readable slides for %s', async (state, heading) => {
+  const directorySlides = ['broken.tif', 'B.tif'];
+  mount({ directorySlides, registered: directorySlides, discovery: () => Response.json({
+    state, registered: 1, failed: 1, errors: [{ relative_locator: 'broken.tif', code: 'image_unreadable', message: '无法解码切片' }],
+  }) });
+  const dialog = await browse('打开工作区');
+  fireEvent.click(await dialog.findByTestId('use-directory'));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(heading);
+  expect(alert).toHaveTextContent('broken.tif');
+  expect(alert).toHaveTextContent('无法解码切片');
+  expect(screen.queryByRole('button', { name: 'broken.tif' })).toBeNull();
+  await screen.findByRole('heading', { name: 'B.tif' });
+});
+
+it('retries the failed discovery request and explains an all-failed scan even on HTTP 200', async () => {
+  let offline = true;
+  const discovery = vi.fn(() => offline ? Response.json({ detail: '读取扫描进度失败' }, { status: 503 }) : Response.json({
+    state: 'completed', registered: 0, failed: 1, errors: [{ relative_locator: 'broken.tif', message: '文件已损坏' }],
+  }));
+  mount({ directorySlides: ['broken.tif'], registered: [], discovery });
+  const dialog = await browse('打开工作区');
+  fireEvent.click(await dialog.findByTestId('use-directory'));
+  await screen.findByText('读取扫描进度失败 (http_503) · 可重试');
+  offline = false;
+  const attempts = discovery.mock.calls.length;
+  click('重试');
+  await waitFor(() => expect(discovery.mock.calls.length).toBeGreaterThan(attempts));
+  expect(await screen.findByRole('alert')).toHaveTextContent(/broken.tif.*文件已损坏/);
 });
 
 it('does not allow selection of an inaccessible directory and explains how to proceed', async () => {

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api as localApi, ApiError, pickLocal } from '../api/client';
 import { coordinateApi } from '../api/coordinates';
-import { sourceName, useApi, useCurrentService } from '../api/service-context';
+import { isDesktopSource, sourceName, useApi, useCurrentService } from '../api/service-context';
 import type { InputListing, OpenKind, OpenResult, ServiceInfo, Workspace } from '../api/types';
 import { ErrorNotice, Modal, useAction } from './shared';
 
@@ -38,7 +38,7 @@ function explain(error: unknown) {
 export function OpenDialog({ kind, capabilities, workspace, chooseService, close, opened }: OpenDialogProps) {
   const api = useApi(), server = useCurrentService(), action = useAction();
   const direct = capabilities.direct_open === true;
-  const native = direct && capabilities.native_picker && server.kind === 'local' && server.server_id === 'local' && api.base === localApi.base;
+  const native = direct && capabilities.native_picker && isDesktopSource(server) && api.base === localApi.base;
   const files = kind === 'files';
   const [legacy, setLegacy] = useState(files && !direct ? workspace : undefined);
   const selectingFiles = files && (direct || !!legacy);

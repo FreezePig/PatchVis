@@ -58,7 +58,7 @@ async function visit(page: Page, { existing = false, manifest = true, cancelFirs
     if (path.endsWith('/resources')) return json(post ? slide : { items: [slide] });
     if (path.endsWith('/metadata')) return json(slide);
     if (path.endsWith('/coordinate-files')) return json({ path: '', parent: null, directories: [],
-      files: manifest ? [{ kind: 'manifest', name: 'patchvis.json', path: 'patchvis.json' }] : [] });
+      files: manifest ? [{ kind: 'manifest', name: 'patchvis.json', path: 'patchvis.json' }] : [{ kind: 'slide', name: wsi, path: wsi }] });
     if (path.endsWith('/coordinate-collections/open') || path.endsWith('/coordinate-collections/discover')) {
       imported.add(id);
       return json({ operation_id: 'job', state: 'completed', result: { collections: [collection], errors: [] } });

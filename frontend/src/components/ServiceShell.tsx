@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tan
 import { api, ApiError, createApi, enc, serversApi } from '../api/client';
 import type { ApiClient } from '../api/client';
 import type { ServerProfile } from '../api/types';
-import { LOCAL_SERVER, ServiceContext } from '../api/service-context';
+import { isDesktopSource, LOCAL_SERVER, ServiceContext, sourceName } from '../api/service-context';
 import { ErrorNotice, Modal, submit, useAction } from './shared';
 
 interface Session { api: ApiClient; client: QueryClient }
@@ -58,6 +58,7 @@ function ServiceChooser({ profiles, current, listError, refresh, activate, close
   activate: (server: ServerProfile) => Promise<void>; close: () => void;
 }) {
   const client = useQueryClient(), action = useAction();
+  const authSource = isDesktopSource(LOCAL_SERVER) ? '本机服务' : '当前服务器';
   const [connecting, setConnecting] = useState(false);
   const [editing, setEditing] = useState<ServerProfile | null>(null);
   const [name, setName] = useState(''), [endpoint, setEndpoint] = useState(''), [token, setToken] = useState(''), [localToken, setLocalToken] = useState('');
@@ -75,7 +76,8 @@ function ServiceChooser({ profiles, current, listError, refresh, activate, close
     <div className="server-list" aria-label="可选服务">
       {profiles.map(server => <div className={`server-row ${current === server.server_id ? 'is-current' : ''}`} key={server.server_id}>
         <button type="button" className="server-select" disabled={action.busy} onClick={() => select(server)}>
-          <strong>{server.kind === 'local' ? '本机' : server.name}</strong><span>{server.kind === 'local' ? '当前电脑上的目录与工作区' : server.endpoint}</span>
+          <strong>{sourceName(server)}</strong>
+          <span>{server.kind === 'remote' ? server.endpoint : isDesktopSource(server) ? '当前电脑上的目录与工作区' : '当前服务器的目录与工作区'}</span>
           {current === server.server_id && <small>当前服务</small>}
         </button>
         {server.kind === 'remote' && <button type="button" className="text-button" disabled={action.busy} onClick={() => edit(server)}>更新连接</button>}
@@ -92,16 +94,16 @@ function ServiceChooser({ profiles, current, listError, refresh, activate, close
         await activate(server);
       }))}>
         <div className="form-grid"><label>服务名称<input required value={name} onChange={e => setName(e.target.value)} placeholder="例如 server211" autoComplete="off" /></label>
-          <label>服务地址<input required type="url" value={endpoint} onChange={e => setEndpoint(e.target.value)} placeholder="https://server.example 或本地隧道地址" autoComplete="off" /></label></div>
+          <label>服务地址<input required type="url" value={endpoint} onChange={e => setEndpoint(e.target.value)} placeholder="https://server.example 或隧道地址" autoComplete="off" /></label></div>
         <label>远程服务令牌<input type="password" value={token} onChange={e => setToken(e.target.value)} autoComplete="off" placeholder={editing ? '留空保留已保存的令牌' : '服务启用认证时填写'} /></label>
         <div className="form-actions">{editing && <button type="button" disabled={action.busy} onClick={() => { setEditing(null); setName(''); setEndpoint(''); setToken(''); }}>取消更新</button>}<button type="submit" className="primary" disabled={action.busy || !name.trim() || !endpoint.trim()}>{editing ? '保存并连接' : '连接服务'}</button></div>
       </form>
     </details>
     <details className="local-auth" open={listError instanceof ApiError && listError.status === 401}>
-      <summary>本地服务认证</summary>
+      <summary>{authSource}认证</summary>
       <form onSubmit={submit(() => void action.run(async () => { await api.session(localToken); setLocalToken(''); await client.invalidateQueries({ queryKey: ['servers'] }); await activate(LOCAL_SERVER); }))}>
-        <label>本地服务令牌<input type="password" required value={localToken} onChange={e => setLocalToken(e.target.value)} autoComplete="off" /></label>
-        <div className="form-actions"><button type="submit" disabled={action.busy || !localToken}>验证并使用本地服务</button></div>
+        <label>{authSource}令牌<input type="password" required value={localToken} onChange={e => setLocalToken(e.target.value)} autoComplete="off" /></label>
+        <div className="form-actions"><button type="submit" disabled={action.busy || !localToken}>验证并使用{authSource}</button></div>
       </form>
     </details>
   </Modal>;

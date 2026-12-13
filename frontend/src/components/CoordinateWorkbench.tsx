@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, errorMessage, imageBlob } from '../api/client';
 import { coordinateApi, type CoordinateCollection, type CoordinateOperation, type CoordinateRow, type SplitOptions } from '../api/coordinates';
 import { sourceName, useApi } from '../api/service-context';
-import type { OpenKind, OpenResult, Resource, ServerProfile, SlideRef, Workspace } from '../api/types';
+import type { DirectoryScan, OpenKind, OpenResult, Resource, ServerProfile, SlideRef, Workspace } from '../api/types';
 import { emptyCoordinateFilter, matchingRows, pickCoordinate, reconcileSelection, rowFields } from '../state/coordinate-selection';
 import type { CoordinateViewRequest } from './CoordinateCanvas';
 import { CoordinateCollectionActions } from './CoordinateCollectionActions';
@@ -32,6 +32,7 @@ class OperationFailure extends Error {
 interface OpenSession {
   slide?: Resource;
   wsi?: string | null;
+  directorySlides?: Set<string>;
   job?: { request: OperationRequest; operation: CoordinateOperation; label: string };
 }
 
@@ -76,6 +77,9 @@ export function CoordinateWorkbench({ server, chooseService }: { server: ServerP
       if (listing.files.some(file => file.kind === 'manifest')) {
         const request = () => ca.batch(id, 'skip');
         initial.job = { request, operation: await request(), label: '读取批量清单' };
+      } else {
+        // Registered resources also include moved files and past opens in subdirectories.
+        initial.directorySlides = new Set(listing.files.filter(file => file.kind === 'slide').map(file => file.path));
       }
     }
     await client.cancelQueries({ queryKey: ['workspaces'] });
@@ -143,6 +147,23 @@ export function CoordinateWorkbench({ server, chooseService }: { server: ServerP
   </div>;
 }
 
+function ScanStatus({ scan }: { scan?: DirectoryScan }) {
+  if (!scan) return null;
+  if (scan.state === 'queued' || scan.state === 'running') return <p role="status" className="small">识别直属目录 WSI…</p>;
+  const errors = scan.errors ?? [];
+  if (scan.state === 'completed' && !scan.failed && !errors.length) {
+    return !scan.registered ? <p className="small muted">目录中没有直属 WSI。可用「打开文件」浏览子目录。</p> : null;
+  }
+  if (scan.state === 'idle') return null;
+  const message = scan.state === 'interrupted' ? '目录扫描中断' : scan.state === 'failed' ? '目录扫描失败'
+    : scan.failed ? `${scan.failed} 个文件识别失败` : '扫描遇到问题';
+  return <div className="coordinate-warning" role="alert">
+    <strong>{message}</strong>
+    {!!errors.length && <ul>{errors.map((issue, index) => <li key={index}>{issue.relative_locator && `${issue.relative_locator}：`}{issue.message}</li>)}</ul>}
+    <p>请检查文件后重新打开工作区。</p>
+  </div>;
+}
+
 function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, canDeleteCollections, initial, connectionError }: {
   connectionError: ReactNode;
   workspace: Workspace; mode: 'patch' | 'slide'; setMode: (mode: 'patch' | 'slide') => void; onBusy: (busy: boolean) => void;
@@ -180,9 +201,19 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const deletedActiveCollection = useRef<string | null>(null);
   const collectionListKey = ['coordinate-collections', wid];
   const collections = useQuery({ queryKey: collectionListKey, queryFn: ({ signal }) => ca.collections(wid, signal), retry: false });
-  const discovery = useQuery({ queryKey: ['coordinate-slide-discovery', wid], queryFn: ({ signal }) => api.discovery(wid, signal), enabled: !!workspace.directory_source_id,
+  const discovery = useQuery({ queryKey: ['coordinate-slide-discovery', wid], queryFn: ({ signal }) => api.discovery(wid, signal), enabled: !!workspace.directory_source_id && !initial?.wsi,
     refetchInterval: query => ['queued', 'running'].includes(query.state.data?.state ?? '') ? 1200 : false, retry: false });
-  const resources = useQuery({ queryKey: ['coordinate-slides', wid, discovery.data?.registered], queryFn: ({ signal }) => api.resources(wid, workspace.directory_source_id!, signal), enabled: !!workspace.directory_source_id, retry: false });
+  const directorySlides = initial?.directorySlides;
+  const scan = discovery.isFetchedAfterMount && discovery.isSuccess ? discovery.data : undefined;
+  const awaitingScan = !!directorySlides && (!scan || scan.state === 'queued' || scan.state === 'running');
+  const resources = useQuery({ queryKey: ['coordinate-slides', wid, discovery.data?.registered],
+    queryFn: ({ signal }) => api.resources(wid, workspace.directory_source_id!, signal), enabled: !!workspace.directory_source_id && !awaitingScan, retry: false });
+  const slides = useMemo(() => {
+    if (directorySlides && (awaitingScan || !resources.isFetchedAfterMount || !resources.isSuccess)) return [];
+    const failed = new Set(scan?.errors?.map(issue => issue.relative_locator));
+    return resources.data?.items.filter(item => item.kind === 'slide' &&
+      (!directorySlides || (directorySlides.has(item.relative_locator) && !failed.has(item.relative_locator)))) ?? [];
+  }, [directorySlides, awaitingScan, resources.data, resources.isFetchedAfterMount, resources.isSuccess, scan]);
   const slideMetadata = useQuery({
     queryKey: ['coordinate-slide-metadata', wid, slide?.source_id, slide?.slide_id, slide?.content_version],
     queryFn: async ({ signal }) => {
@@ -211,12 +242,15 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy, onBusy]);
   useEffect(() => {
     const first = collections.data?.items[0];
-    if (!collections.isFetching && collections.isSuccess && mode === 'patch' && !initial?.job && !openedCollection && first) setOpenedCollection({ id: first.collection_id });
+    // An explicit file open only activates the requested job result or a manual selection.
+    if (!initial?.wsi && !initial?.job && !collections.isFetching && collections.isSuccess && mode === 'patch' && !openedCollection && first) {
+      setOpenedCollection({ id: first.collection_id });
+    }
   }, [collections.data, collections.isFetching, collections.isSuccess, openedCollection, mode, initial]);
   useEffect(() => {
-    const first = resources.data?.items.find(item => item.kind === 'slide' && (!initial?.wsi || item.relative_locator === initial.wsi));
+    const first = slides.find(item => !initial?.wsi || item.relative_locator === initial.wsi);
     if (!slide && first && resources.isSuccess && !resources.isFetching && !discovery.isFetching) setSlide(first);
-  }, [resources.data, resources.isFetching, resources.isSuccess, discovery.isFetching, slide, initial]);
+  }, [slides, resources.isFetching, resources.isSuccess, discovery.isFetching, slide, initial]);
   useEffect(() => {
     if (mode !== 'patch' || !openedCollection) { initialized.current = null; return; }
     if (!rowsReady) return;
@@ -338,7 +372,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
       ));
       if (cid === target) {
         deletedActiveCollection.current = target;
-        const first = remaining?.items[0];
+        const first = initial?.wsi ? undefined : remaining?.items[0];
         setOpenedCollection(first ? { id: first.collection_id } : null);
         setSelected(emptySelection); setFocus(null); setTool('point');
       }
@@ -384,9 +418,13 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
       {mode === 'slide' ? <>
         <div className="slide-controls-slot" ref={setSlideControlsHost} />
         <section className="coordinate-rail-section">
-          <h2>WSI</h2><ErrorNotice error={resources.error || discovery.error} retry={() => void resources.refetch()} />
-          {['queued', 'running'].includes(discovery.data?.state ?? '') && <p role="status" className="small">识别直属目录 WSI…</p>}
-          {resources.data?.items.filter(item => item.kind === 'slide').map(item => {
+          <h2>WSI</h2>
+          {!initial?.wsi && <>
+            <ErrorNotice error={discovery.error} retry={() => void discovery.refetch()} />
+            <ScanStatus scan={scan} />
+          </>}
+          <ErrorNotice error={resources.error} retry={() => void resources.refetch()} />
+          {slides.map(item => {
             const active = slide?.source_id === item.source_id && slide?.slide_id === item.slide_id && slide?.content_version === item.content_version;
             return <button type="button" className={`collection-item ${active ? 'active' : ''}`} key={`${item.source_id}:${item.slide_id}:${item.content_version}`}
               disabled={busy} aria-pressed={active} onClick={() => { setSlide(item); setTool('point'); setRoi(undefined); }}><span>{item.display_name || item.relative_locator}</span></button>;
