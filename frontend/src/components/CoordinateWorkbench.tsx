@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, errorMessage, imageBlob } from '../api/client';
-import { coordinateApi, type CoordinateCollection, type CoordinateOperation, type CoordinateRow, type SplitOptions } from '../api/coordinates';
+import { coordinateApi, type CoordinateCollection, type CoordinateOperation, type CoordinateRow, type CoordinatesApi, type SplitOptions } from '../api/coordinates';
 import { sourceName, useApi } from '../api/service-context';
 import type { DirectoryScan, OpenKind, OpenResult, Resource, ServerProfile, SlideRef, Workspace } from '../api/types';
 import { emptyCoordinateFilter, matchingRows, pickCoordinate, reconcileSelection, rowFields } from '../state/coordinate-selection';
@@ -22,10 +22,19 @@ const patchTools = [ ['point', '点选'], ['box', '框选'], ['add', '新增 Pat
 const sideTabs = [ ['edit', '编辑栏'], ['detail', 'Patch 详情'] ] as const;
 
 type OperationRequest = () => Promise<CoordinateOperation>;
+interface Submission {
+  request: OperationRequest;
+  label: string;
+  input?: 'files' | 'manifest';
+}
+
+function readManifest(api: CoordinatesApi, wid: string, policy: 'skip' | 'keep'): Submission {
+  return { request: () => api.batch(wid, policy), label: '读取批量清单', input: 'manifest' };
+}
 
 // Only a failure of this particular submission may replay its request.
 class OperationFailure extends Error {
-  constructor(failure: unknown, readonly request: OperationRequest) {
+  constructor(failure: unknown, readonly submission: Submission) {
     super(errorMessage(failure));
   }
 }
@@ -34,7 +43,7 @@ interface OpenSession {
   slide?: Resource;
   wsi?: string | null;
   directorySlides?: Set<string>;
-  job?: { request: OperationRequest; operation: CoordinateOperation; label: string };
+  job?: Submission & { operation: CoordinateOperation };
 }
 
 export function CoordinateWorkbench({ server, chooseService }: { server: ServerProfile; chooseService: () => void }) {
@@ -69,15 +78,15 @@ export function CoordinateWorkbench({ server, chooseService }: { server: ServerP
     // Submit once from the user's confirmation, never from a mount effect.
     if (wsi && h5.length) {
       const request = () => ca.open(id, wsi, h5, policy);
-      initial.job = { request, operation: await request(), label: '读取 WSI / H5' };
+      initial.job = { request, operation: await request(), label: '读取 WSI / H5', input: 'files' };
     } else if (wsi) {
       if (!workspace.directory_source_id) throw new Error('工作区没有可用的文件来源。');
       initial.slide = await api.register(id, workspace.directory_source_id, { kind: 'slide', relative_locator: wsi });
     } else {
       const listing = await ca.files(id);
       if (listing.files.some(file => file.kind === 'manifest')) {
-        const request = () => ca.batch(id, 'skip');
-        initial.job = { request, operation: await request(), label: '读取批量清单' };
+        const batch = readManifest(ca, id, 'skip');
+        initial.job = { ...batch, operation: await batch.request() };
       } else {
         // Registered resources also include moved files and past opens in subdirectories.
         initial.directorySlides = new Set(listing.files.filter(file => file.kind === 'slide').map(file => file.path));
@@ -148,12 +157,12 @@ export function CoordinateWorkbench({ server, chooseService }: { server: ServerP
   </div>;
 }
 
-function ScanStatus({ scan }: { scan?: DirectoryScan }) {
+function ScanStatus({ scan, directOnly }: { scan?: DirectoryScan; directOnly: boolean }) {
   if (!scan) return null;
   if (scan.state === 'queued' || scan.state === 'running') return <p role="status" className="small">识别直属目录 WSI…</p>;
   const errors = scan.errors ?? [];
   if (scan.state === 'completed' && !scan.failed && !errors.length) {
-    return !scan.registered ? <p className="small muted">目录中没有直属 WSI。可用「打开文件」浏览子目录。</p> : null;
+    return directOnly && !scan.registered ? <p className="small muted">目录中没有直属 WSI。可用「打开文件」浏览子目录。</p> : null;
   }
   if (scan.state === 'idle') return null;
   const message = scan.state === 'interrupted' ? '目录扫描中断' : scan.state === 'failed' ? '目录扫描失败'
@@ -179,8 +188,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const [locatedView, setLocatedView] = useState<{ home: CoordinateViewRequest; request: CoordinateViewRequest } | null>(null);
   const viewRequest = locatedView?.home === homeView ? locatedView.request : homeView;
   const [slide, setSlide] = useState<Resource | null>(initial?.slide ?? null);
-  const fileRequest = initial?.wsi ? initial.job?.request : undefined;
-  const [fileResult, setFileResult] = useState<{ operationId: string; ref?: SlideRef }>();
+  const [inputResult, setInputResult] = useState<{ operationId: string; ref?: SlideRef; locator?: string; manifest: boolean }>();
   const [slideControlsHost, setSlideControlsHost] = useState<HTMLDivElement | null>(null);
   const [exportTarget, setExportTarget] = useState<{ collection: CoordinateCollection; parentFields: string[] } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CoordinateCollection | null>(null);
@@ -196,8 +204,8 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const [backgroundMode, setBackgroundMode] = useState<'hidden' | 'alpha' | 'checker'>('alpha'), [backgroundAlpha, setBackgroundAlpha] = useState(.3);
   const [filter, setFilter] = useState(emptyCoordinateFilter), [draft, setDraft] = useState(emptyCoordinateFilter);
   const [roi, setRoi] = useState<SplitOptions['roi']>(), [batchPolicy, setBatchPolicy] = useState<'skip' | 'keep'>('skip');
-  const [operation, setOperation] = useState<CoordinateOperation | null>(initial?.job?.operation ?? null), [operationLabel, setOperationLabel] = useState(initial?.job?.label ?? '');
-  const [lastRequest, setLastRequest] = useState<OperationRequest | null>(() => initial?.job?.request ?? null);
+  const [operation, setOperation] = useState<CoordinateOperation | null>(initial?.job?.operation ?? null);
+  const [submission, setSubmission] = useState<Submission | null>(initial?.job ?? null);
   const [notice, setNotice] = useState(''), [deleteConfirm, setDeleteConfirm] = useState<string[] | null>(null);
   const [rowList, setRowList] = useState(false), [rowPage, setRowPage] = useState(0);
   const initialized = useRef<typeof openedCollection>(null), previousRows = useRef<CoordinateRow[]>([]), handled = useRef<string | null>(null), submitLock = useRef(false);
@@ -206,22 +214,24 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const collections = useQuery({ queryKey: collectionListKey, queryFn: ({ signal }) => ca.collections(wid, signal), retry: false });
   const discovery = useQuery({ queryKey: ['coordinate-slide-discovery', wid], queryFn: ({ signal }) => api.discovery(wid, signal), enabled: !!workspace.directory_source_id && !initial?.wsi,
     refetchInterval: query => ['queued', 'running'].includes(query.state.data?.state ?? '') ? 1200 : false, retry: false });
-  const directorySlides = initial?.directorySlides;
+  // A newly added manifest can point into subdirectories of a previously opened folder.
+  const directorySlides = inputResult?.manifest ? undefined : initial?.directorySlides;
   const scan = discovery.isFetchedAfterMount && discovery.isSuccess ? discovery.data : undefined;
   const awaitingScan = !!directorySlides && (!scan || scan.state === 'queued' || scan.state === 'running');
-  // Opening H5 registers the WSI asynchronously. A cached list may still name its previous version.
-  const awaitingInput = awaitingScan || (!!fileRequest && !fileResult);
+  // Individual and batch imports both register slides asynchronously. Each terminal
+  // result needs its own resource read, including retries and all-error batches.
+  const awaitingInput = awaitingScan || (!!submission?.input && !!operation && operation.operation_id !== inputResult?.operationId);
   const resources = useQuery({
-    queryKey: ['coordinate-slides', wid, discovery.data?.registered, ...(fileResult ? [fileResult.operationId] : [])],
+    queryKey: ['coordinate-slides', wid, discovery.data?.registered, ...(inputResult ? [inputResult.operationId] : [])],
     queryFn: ({ signal }) => api.resources(wid, workspace.directory_source_id!, signal),
     enabled: !!workspace.directory_source_id && !awaitingInput, retry: false,
   });
   const slides = useMemo(() => {
-    if (awaitingInput || ((directorySlides || fileResult) && (!resources.isFetchedAfterMount || !resources.isSuccess))) return [];
+    if (awaitingInput || ((directorySlides || inputResult) && (!resources.isFetchedAfterMount || !resources.isSuccess))) return [];
     const failed = new Set(scan?.errors?.map(issue => issue.relative_locator));
     return resources.data?.items.filter(item => item.kind === 'slide' &&
       (!directorySlides || (directorySlides.has(item.relative_locator) && !failed.has(item.relative_locator)))) ?? [];
-  }, [directorySlides, fileResult, awaitingInput, resources.data, resources.isFetchedAfterMount, resources.isSuccess, scan]);
+  }, [directorySlides, inputResult, awaitingInput, resources.data, resources.isFetchedAfterMount, resources.isSuccess, scan]);
   const slideMetadata = useQuery({
     queryKey: ['coordinate-slide-metadata', wid, slide?.source_id, slide?.slide_id, slide?.content_version],
     queryFn: async ({ signal }) => {
@@ -256,9 +266,10 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     }
   }, [collections.data, collections.isFetching, collections.isSuccess, openedCollection, mode, initial]);
   useEffect(() => {
-    const first = slides.find(item => fileResult?.ref ? matchesSlide(item, fileResult.ref) : !initial?.wsi || item.relative_locator === initial.wsi);
+    const { ref, locator } = inputResult ?? {};
+    const first = slides.find(item => ref ? matchesSlide(item, ref) : !locator || item.relative_locator === locator);
     if (!slide && first && resources.isSuccess && !resources.isFetching && !discovery.isFetching) setSlide(first);
-  }, [slides, resources.isFetching, resources.isSuccess, discovery.isFetching, slide, initial, fileResult]);
+  }, [slides, resources.isFetching, resources.isSuccess, discovery.isFetching, slide, inputResult]);
   useEffect(() => {
     if (mode !== 'patch' || !openedCollection) { initialized.current = null; return; }
     if (!rowsReady) return;
@@ -283,21 +294,21 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
   const refresh = useCallback(async () => {
     await Promise.all([client.invalidateQueries({ queryKey: ['coordinate-rows', wid, cid] }), client.invalidateQueries({ queryKey: ['coordinate-collection', wid, cid] }), client.invalidateQueries({ queryKey: ['coordinate-collections', wid] })]);
   }, [client, wid, cid]);
-  const start = useCallback(async (request: OperationRequest, label: string) => {
+  const submitOperation = useCallback(async (next: Submission) => {
     if (submitLock.current) return;
-    submitLock.current = true; setNotice(''); setOperation(null); setLastRequest(() => request); setOperationLabel(label);
+    submitLock.current = true; setNotice(''); setOperation(null); setSubmission(next);
     await action.run(async () => {
       try {
-        const result = await request();
-        if (request === fileRequest) { setFileResult(undefined); setSlide(null); }
+        const result = await next.request();
         handled.current = null;
         setOperation(result);
       } catch (failure) {
-        throw new OperationFailure(failure, request);
+        throw new OperationFailure(failure, next);
       }
     });
     submitLock.current = false;
-  }, [action.run, fileRequest]);
+  }, [action.run]);
+  const start = (request: OperationRequest, label: string) => submitOperation({ request, label });
   const openCollection = useCallback((id: string) => {
     // An explicit open starts a new selection even for the current collection.
     setOpenedCollection({ id }); setMode('patch'); setTool('point');
@@ -308,19 +319,27 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     const result = liveOperation.result;
     const first = result?.collection ?? result?.collections?.[0];
     // A failed coordinate import can still have registered a readable WSI.
-    if (fileRequest && lastRequest === fileRequest) {
-      setFileResult({ operationId: liveOperation.operation_id, ref: first?.slide_ref });
+    if (submission?.input) {
+      const manifest = submission.input === 'manifest' && liveOperation.state === 'completed';
+      setInputResult({
+        operationId: liveOperation.operation_id,
+        ref: first?.slide_ref,
+        locator: submission.input === 'files' ? initial?.wsi ?? undefined : slide?.relative_locator,
+        manifest: manifest || !!inputResult?.manifest,
+      });
+      setSlide(null);
+      setRoi(undefined);
     }
     if (liveOperation.state === 'failed') {
       const reason = liveOperation.error || '操作失败，可重试';
-      action.setError(lastRequest ? new OperationFailure(reason, lastRequest) : new Error(reason));
+      action.setError(submission ? new OperationFailure(reason, submission) : new Error(reason));
       return;
     }
     if (liveOperation.state === 'cancelled') { setNotice('操作已取消，未完成结果不会作为成功空集合显示。'); return; }
     if (first) {
       openCollection(first.collection_id); setSideTab('edit');
       void refresh();
-      if (lastRequest !== fileRequest) void client.invalidateQueries({ queryKey: ['coordinate-slides', wid] });
+      if (!submission?.input) void client.invalidateQueries({ queryKey: ['coordinate-slides', wid] });
     }
     if (result?.download_url) {
       if (result.download_url.startsWith('/api/v1/coordinate-operations/')) {
@@ -339,8 +358,8 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
     if (result?.saved_path) { setNotice(`H5 已另存：${result.saved_path}${result.skipped_count ? `（明确跳过 ${result.skipped_count} 个异常行）` : ''}`); setExportTarget(null); }
     if (result?.collections?.length === 0 && !result.errors?.length) setNotice('清单中没有匹配的坐标文件。');
     void client.invalidateQueries({ queryKey: ['coordinate-collections', wid] });
-  }, [liveOperation, lastRequest, fileRequest, api.base, client, wid, refresh, openCollection]);
-  const failedRequest = action.error instanceof OperationFailure ? action.error.request : null;
+  }, [liveOperation, submission, initial?.wsi, slide?.relative_locator, inputResult?.manifest, api.base, client, wid, refresh, openCollection]);
+  const failedSubmission = action.error instanceof OperationFailure ? action.error.submission : null;
   const focused = rows.find(row => row.patch_id === focus) ?? null;
   const hits = useMemo(() => matchingRows(rows, filter), [rows, filter]);
   const pick = (id: string, modifiers = { toggle: false, range: false }) => {
@@ -421,7 +440,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
       onWidth={value => setLeftWidths(previous => ({ ...previous, [mode]: value }))} />
     <aside id={leftId} className="coordinate-rail" aria-label={mode === 'patch' ? '坐标集合' : 'WSI 浏览'} data-testid="workspace-sidebar" hidden={leftWidth === 0}>
       {mode === 'patch' && <div className="coordinate-rail-actions">
-        <button type="button" disabled={busy} onClick={() => { void start(() => ca.batch(wid, batchPolicy), '读取批量清单'); }}>重读批量清单</button>
+        <button type="button" disabled={busy} onClick={() => { void submitOperation(readManifest(ca, wid, batchPolicy)); }}>重读批量清单</button>
         <label title="重读批量清单时，处理窗口超出 WSI 边界的 H5 坐标。">H5 越界坐标
           <select aria-label="批量导入时的 H5 越界坐标处理" value={batchPolicy} disabled={busy} onChange={e => setBatchPolicy(e.target.value as 'skip' | 'keep')}>
             <option value="skip">告警并跳过</option><option value="keep">保留待处理</option>
@@ -435,7 +454,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
           <h2>WSI</h2>
           {!initial?.wsi && <>
             <ErrorNotice error={discovery.error} retry={() => void discovery.refetch()} />
-            <ScanStatus scan={scan} />
+            <ScanStatus scan={scan} directOnly={!!directorySlides} />
           </>}
           <ErrorNotice error={resources.error} retry={() => void resources.refetch()} />
           {slides.map(item => {
@@ -496,14 +515,14 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
         >
           {connectionError}
           <ErrorNotice error={action.error} dismiss={() => action.setError(null)}
-            retry={failedRequest ? () => { void start(failedRequest, operationLabel); } : undefined} />
+            retry={failedSubmission ? () => { void submitOperation(failedSubmission); } : undefined} />
           <ErrorNotice error={poll.error} retry={() => { void poll.refetch(); }} />
           {mode === 'patch' && <ErrorNotice error={detail.error || rowsQuery.error} retry={() => { void refresh(); }} />}
           {notice && <div className="coordinate-notice"><p role="status">{notice}</p>
             <button type="button" aria-label="关闭通知" onClick={() => setNotice('')}>×</button>
           </div>}
           {liveOperation && activeOperation(liveOperation) && <div className="coordinate-progress" role="status">
-            <span>{operationLabel} · {liveOperation.state === 'queued' ? '排队' : '进行中'} · {liveOperation.phase === 'tissue'
+            <span>{submission?.label} · {liveOperation.state === 'queued' ? '排队' : '进行中'} · {liveOperation.phase === 'tissue'
               ? '识别组织前景' : `${liveOperation.processed}${liveOperation.total !== null ? ` / ${liveOperation.total}` : ''}`}</span>
             <progress max={Math.max(1, liveOperation.total ?? liveOperation.processed)} value={liveOperation.processed} />
             <button type="button" onClick={cancelOperation}>取消操作</button>

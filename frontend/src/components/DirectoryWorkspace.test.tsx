@@ -24,6 +24,7 @@ beforeEach(() => { localStorage.clear(); requests.length = 0; });
 interface Fixtures {
   remote?: boolean; direct?: boolean; existing?: boolean; manifest?: boolean; forbidden?: boolean; duplicateNames?: boolean;
   h5Poll?: Promise<Response>;
+  failFirstBatch?: boolean;
   getResources?: () => Response | Promise<Response>;
   directorySlides?: string[];
   registered?: string[];
@@ -31,7 +32,7 @@ interface Fixtures {
 }
 
 function mount({ remote = false, direct = true, existing = false, manifest = false, forbidden = false, duplicateNames = false,
-  h5Poll, getResources, directorySlides = ['B.tif'], registered = ['A.tif', 'B.tif'], discovery }: Fixtures = {}) {
+  h5Poll, failFirstBatch, getResources, directorySlides = ['B.tif'], registered = ['A.tif', 'B.tif'], discovery }: Fixtures = {}) {
   const server = remote ? { server_id: 'remote', kind: 'remote' as const, service_id: 'owner', name: 'server211' } : LOCAL_SERVER;
   const bound = remote ? createApi('/api/v1/servers/remote/proxy') : api;
   const choose = vi.fn();
@@ -70,7 +71,10 @@ function mount({ remote = false, direct = true, existing = false, manifest = fal
     if (path.endsWith('/metadata')) return json(slide(path.includes('/B.tif/') ? 'B.tif' : 'A.tif'));
     if (init.method === 'DELETE') return json({ deleted: collections.delete(decodeURIComponent(path.split('/').at(-1)!)) });
     if (path.endsWith('/coordinate-collections')) return json({ items: [...collections].map(collection) });
-    if (h5Poll && path.endsWith('/coordinate-collections/open')) return json({ operation_id: 'job', state: 'queued', processed: 0, total: 1 });
+    if (failFirstBatch && path.endsWith('/discover') && post('/discover').length === 1) {
+      return json({ operation_id: 'failed', state: 'failed', error: '批量读取失败' });
+    }
+    if (h5Poll && (path.endsWith('/coordinate-collections/open') || path.endsWith('/discover'))) return json({ operation_id: 'job', state: 'queued', processed: 0, total: 1 });
     if (h5Poll && path.endsWith('/coordinate-operations/job')) return h5Poll.then(response => response.clone());
     if (path.endsWith('/coordinate-collections/open') || path.endsWith('/discover')) {
       return json({ state: 'completed', operation_id: 'job', result: { collections: [collection('已选')] } });
@@ -197,6 +201,61 @@ it.each([true, false])('waits for the registered WSI version after a queued open
   publish();
   await screen.findByRole('heading', { name: 'B.tif' });
   expect(screen.getByTestId('url')).toHaveTextContent('/slides/B.tif/versions/v2/');
+  const reads = requests.filter(request => request.path.endsWith('/metadata'));
+  expect(reads.length).toBeGreaterThan(0);
+  expect(reads.every(request => request.path.includes('/slides/B.tif/versions/v2/'))).toBe(true);
+});
+
+it.each(['directory', 'reload', 'retry', 'all-errors', 'added-manifest'])('publishes the new nested WSI only after manifest processing (%s)', async scenario => {
+  let finish!: (response: Response) => void, publish!: () => void;
+  const h5Poll = new Promise<Response>(resolve => { finish = resolve; });
+  const refreshed = new Promise<void>(resolve => { publish = resolve; });
+  const nested = { ...slide('B.tif'), relative_locator: 'slides/B.tif' };
+  const old = { ...nested, content_version: 'v1' };
+  let completed = false;
+  const getResources = () => completed
+    ? refreshed.then(() => Response.json({ items: scenario === 'all-errors' ? [nested] : [slide('A.tif'), nested] }))
+    : Response.json({ items: scenario === 'added-manifest' ? [slide('A.tif'), old] : [old] });
+  mount({ existing: true, manifest: scenario !== 'added-manifest', directorySlides: scenario === 'added-manifest' ? ['A.tif'] : [],
+    h5Poll, getResources, failFirstBatch: scenario === 'retry' });
+  await screen.findByRole('heading', { name: '之前' });
+  if (scenario === 'directory' || scenario === 'all-errors') {
+    const dialog = await browse('打开工作区');
+    fireEvent.click(await dialog.findByTestId('use-directory'));
+    expect(post('/workspaces/open')).toEqual([{ directory: '/data' }]);
+  } else {
+    if (scenario === 'added-manifest') {
+      const dialog = await browse('打开工作区');
+      fireEvent.click(await dialog.findByTestId('use-directory'));
+      await screen.findByRole('heading', { name: 'A.tif' });
+      click('图块模式');
+      await screen.findByRole('heading', { name: '之前' });
+      requests.length = 0;
+    }
+    const policy = screen.getByLabelText('批量导入时的 H5 越界坐标处理');
+    fireEvent.change(policy, { target: { value: 'keep' } });
+    click('重读批量清单');
+    if (scenario === 'retry') {
+      await screen.findByText('批量读取失败');
+      fireEvent.change(policy, { target: { value: 'skip' } });
+      click('重试');
+    }
+    expect(post('/workspaces/open')).toEqual([]);
+    expect(post('/discover')).toEqual(Array(scenario === 'retry' ? 2 : 1).fill({ anomaly_policy: 'keep' }));
+  }
+  await screen.findByRole('progressbar');
+  completed = true;
+  const result = scenario === 'all-errors'
+    ? { collections: [], errors: [{ path: 'B.h5', message: 'H5 结构错误' }] }
+    : { collections: [collection('已选'), collection('之前')] };
+  finish(Response.json({ operation_id: 'job', state: 'completed', result }));
+  if (scenario === 'all-errors') await screen.findByText(/H5 结构错误/);
+  else await screen.findByRole('heading', { name: '已选' });
+  await waitFor(() => expect(button('切片模式')).toBeEnabled());
+  click('切片模式');
+  expect(screen.getByTestId('url')).not.toHaveTextContent('/versions/v1/');
+  publish();
+  await waitFor(() => expect(screen.getByTestId('url')).toHaveTextContent('/slides/B.tif/versions/v2/'));
   const reads = requests.filter(request => request.path.endsWith('/metadata'));
   expect(reads.length).toBeGreaterThan(0);
   expect(reads.every(request => request.path.includes('/slides/B.tif/versions/v2/'))).toBe(true);
