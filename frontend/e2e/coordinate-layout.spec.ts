@@ -68,6 +68,10 @@ test('messages and progress leave the WSI viewport in place', async ({ page }) =
   await page.getByRole('button', { name: '刷新集合' }).click();
   await expect(page.getByRole('alert').filter({ hasText: '测试读取失败' })).toBeVisible();
   expect(await viewer.boundingBox()).toEqual(before);
+  await page.getByRole('button', { name: '切片模式' }).click();
+  await expect(page.getByText(/测试读取失败/)).toHaveCount(0);
+  await page.getByRole('button', { name: '图块模式' }).click();
+  await expect(page.getByText(/测试读取失败/)).toBeVisible();
   await page.getByRole('button', { name: '重试', exact: true }).click();
   await expect(page.getByText(/测试读取失败/)).toHaveCount(0);
   expect(await viewer.boundingBox()).toEqual(before);

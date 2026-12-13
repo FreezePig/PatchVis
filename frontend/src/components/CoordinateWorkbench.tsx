@@ -409,7 +409,7 @@ function CoordinateWorkspace({ workspace, mode, setMode, onBusy, nativeSplit, ca
           <ErrorNotice error={action.error} dismiss={() => action.setError(null)}
             retry={failedRequest ? () => { void start(failedRequest, operationLabel); } : undefined} />
           <ErrorNotice error={poll.error} retry={() => { void poll.refetch(); }} />
-          <ErrorNotice error={detail.error || rowsQuery.error} retry={() => { void refresh(); }} />
+          {mode === 'patch' && <ErrorNotice error={detail.error || rowsQuery.error} retry={() => { void refresh(); }} />}
           {notice && <div className="coordinate-notice"><p role="status">{notice}</p>
             <button type="button" aria-label="关闭通知" onClick={() => setNotice('')}>×</button>
           </div>}
