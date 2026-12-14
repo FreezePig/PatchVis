@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { NativeLevel } from '../api/types';
 import { MAGNIFICATION_PRESETS, MIN_MAGNIFICATION, formatMagnification, maximumMagnification, nativeLevelZoom } from '../rendering/magnification';
 import { ErrorNotice } from './shared';
+import { modes, type CacheMode } from '../rendering/tile-policy';
 
 interface Props {
   name: string; power: number | null; manual: boolean; magnification: number | null; opened: boolean;
@@ -10,11 +11,12 @@ interface Props {
   setMagnification: (value: number) => void;
   calibrate: (value: number | null) => void; retryMetadata: () => void;
   hasSlide: boolean; paused: boolean; clearingCache: boolean;
+  cacheMode?: { value: CacheMode; selected: CacheMode; change: (next: CacheMode) => void };
   actionMessage: string | null; actionError: string | null;
   clearView: () => void; clearCache: () => void; reload: () => void;
   pyramid?: { levels: NativeLevel[]; imageZoom: number | null; zoomTo: (ratio: number) => void };
 }
-export function SlideControls({ name, power, manual, magnification, opened, metadataLoading, metadataError, zoom, fit, setMagnification, calibrate, retryMetadata, hasSlide, paused, clearingCache, actionMessage, actionError, clearView, clearCache, reload, pyramid }: Props) {
+export function SlideControls({ name, power, manual, magnification, opened, metadataLoading, metadataError, zoom, fit, setMagnification, calibrate, retryMetadata, hasSlide, paused, clearingCache, actionMessage, actionError, clearView, clearCache, reload, pyramid, cacheMode }: Props) {
   const relative = !!pyramid && power === null;
   const displayValue = relative && pyramid.imageZoom !== null ? pyramid.imageZoom * 100 : magnification;
   const levels = (pyramid?.levels ?? []).flatMap(level => {
@@ -64,6 +66,14 @@ export function SlideControls({ name, power, manual, magnification, opened, meta
     </details>
     <div className="slide-view-actions" role="group" aria-label="视图与缓存">
       <h3>视图与缓存</h3>
+      {cacheMode && <label className="slide-cache-mode">浏览器缓存
+        <select value={cacheMode.value} disabled={clearingCache}
+          onChange={event => cacheMode.change(event.target.value as CacheMode)}>
+          {Object.entries(modes).map(([key, label]) => <option key={key} value={key}>
+            {key === 'auto' ? label + '（' + modes[cacheMode.selected] + '）' : label}
+          </option>)}
+        </select>
+      </label>}
       <div className="slide-action-buttons">
         <button type="button" disabled={!hasSlide || paused || clearingCache} onClick={clearView}>清空当前视图</button>
         <button type="button" disabled={clearingCache} onClick={clearCache}>{clearingCache ? '清理中…' : '清理缓存'}</button>

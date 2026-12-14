@@ -70,6 +70,31 @@ async function checkZoomLevels(page: Page, power: string, level: number, center:
   expect(requests.filter(tile => tile.startsWith(`${level - 1}/`))).toEqual([]);
 }
 
+test('cache mode keeps the 40x viewport and releases the preview on a downgrade', async ({ page }) => {
+  await page.setViewportSize({ width: 1680, height: 1050 });
+  await openWorkbench(page, 16384);
+  await page.getByTestId('mode-slide').click();
+  const cache = page.getByRole('combobox', { name: '浏览器缓存' });
+  await cache.selectOption('economy');
+  const input = page.getByLabel('指定倍率');
+  await expect(input).toBeEnabled();
+  await input.fill('40');
+  await input.press('Enter');
+  const mag = page.getByTestId('slide-magnification').locator('strong');
+  await expect(mag).toHaveText('40');
+  await cache.selectOption('balanced');
+  await expect(page.locator('canvas.coordinate-pyramid')).toBeAttached({ timeout: 8000 });
+  await expect(mag).toHaveText('40');
+  await expect.poll(() => page.locator('canvas.coordinate-pyramid').evaluate((e: HTMLCanvasElement) =>
+    e.getContext('2d')!.getImageData(0, 0, 1, 1).data[3])).toBe(255);
+  await cache.selectOption('economy');
+  await expect(page.locator('canvas.coordinate-pyramid')).toHaveCount(0);
+  await expect(mag).toHaveText('40');
+  await page.reload();
+  await page.getByTestId('mode-slide').click();
+  await expect(cache).toHaveValue('economy');
+});
+
 test('fractional zoom skips the coarser level even when it is closer to 1:1', async ({ page }) => {
   await checkZoomLevels(page, '12.4', 13, 16);
 });

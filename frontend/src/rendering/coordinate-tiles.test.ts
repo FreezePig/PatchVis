@@ -16,7 +16,7 @@ function loader(bytes?: number, count?: number) {
   const source = { downloadTileStart: (_: Job) => {}, downloadTileAbort: (_: Job) => {} };
   const dispose = retainCoordinateTiles(source as unknown as OpenSeadragon.TileSource, bytes, count);
   cleanups.push(dispose);
-  return { source, dispose };
+  return { source, dispose, warm: dispose.warm };
 }
 async function load(job: Job, source: ReturnType<typeof loader>['source'], loaded = true) {
   const created = new Promise<HTMLImageElement>(resolve => { receiveImage = resolve; });
@@ -94,6 +94,48 @@ describe('CoordinateCanvas tile downloads', () => {
     expect(vi.getTimerCount()).toBe(1);
     dispose();
     expect(vi.getTimerCount()).toBe(0);
+  });
+  it('promotes a decoded neighbour without another URL, image or download', async () => {
+    const { source, warm } = loader();
+    const signal = new AbortController().signal;
+    const decoding = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', { value: decoding, configurable: true });
+    try {
+      const tile = await warm(tileA, signal, true);
+      const job = jobFor(tileA);
+      source.downloadTileStart(job);
+      await vi.waitFor(() => expect(job.finish).toHaveBeenCalledWith(tile, null, undefined));
+      expect(decoding).toHaveBeenCalledOnce();
+      expect(images).toHaveLength(1);
+      expect(fetchTile).toHaveBeenCalledOnce();
+    } finally { Reflect.deleteProperty(HTMLImageElement.prototype, 'decode'); }
+  });
+  it('does not promote an aborted prefetch or speculative cross-origin URLs', async () => {
+    const { warm, source } = loader();
+    const controller = new AbortController();
+    await warm('https://example.invalid/tile.jpeg', controller.signal, true);
+    expect(fetchTile).not.toHaveBeenCalled();
+    const pending = warm(tileA, controller.signal, true);
+    controller.abort();
+    expect(await pending).toBeUndefined();
+    await load(jobFor(tileA), source);
+    expect(fetchTile).toHaveBeenCalledTimes(2);
+  });
+  it('shares a pending speculative transfer and retries as foreground when cancelled', async () => {
+    const { warm, source } = loader();
+    const controller = new AbortController();
+    fetchTile.mockImplementationOnce((_url, opts) => new Promise((_resolve, reject) => {
+      opts!.signal!.addEventListener('abort', () => reject(new DOMException('Stopped', 'AbortError')));
+    }));
+    const work = warm(tileA, controller.signal, true);
+    const job = jobFor(tileA);
+    const loaded = load(job, source);
+    expect(fetchTile).toHaveBeenCalledOnce();
+    controller.abort();
+    await expect(work).rejects.toMatchObject({ name: 'AbortError' });
+    await loaded;
+    expect(fetchTile).toHaveBeenCalledTimes(2);
+    expect(job.finish).toHaveBeenCalledOnce();
   });
   it('revokes a pending decode URL when the viewer closes', async () => {
     const { source, dispose } = loader(), job = jobFor(tileA);
