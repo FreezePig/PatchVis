@@ -5,7 +5,7 @@ import { errorMessage, imageBlob } from '../api/client';
 import type { CoordinateRow } from '../api/coordinates';
 import { useServiceContext } from '../api/service-context';
 import type { Resource } from '../api/types';
-import { retainCoordinateTiles } from '../rendering/coordinate-tiles';
+import { prioritizeVisibleTiles, retainCoordinateTiles } from '../rendering/coordinate-tiles';
 import { imageZoomForMagnification, maximumMagnification, MIN_MAGNIFICATION, nativeLevelZoom, objectivePower } from '../rendering/magnification';
 import {
   addWindowAt, clippedRoundedRoi, coordinatesInBox, createCoordinateLayout,
@@ -59,11 +59,11 @@ const MIN_ZOOM_IMAGE_RATIO = 0.5;
 const MAX_ZOOM_PIXEL_RATIO = 4;
 // OSD may keep extra decoded tiles while they are participating in a draw.
 // These are target counts. The separate compressed cache has hard limits.
-const loadingOptions: OpenSeadragon.Options & { maxTilesPerFrame: number; tileRetryMax: number; tileRetryDelay: number } = {
-  imageLoaderLimit: 8, maxTilesPerFrame: 4, maxImageCacheCount: 128,
+const loadingOptions = {
+  imageLoaderLimit: 8, maxTilesPerFrame: 8, maxImageCacheCount: 320,
   immediateRender: true, blendTime: 0, minPixelRatio: 0.5,
   timeout: 30000, tileRetryMax: 2, tileRetryDelay: 500,
-};
+} satisfies OpenSeadragon.Options & { maxTilesPerFrame: number; tileRetryMax: number; tileRetryDelay: number };
 type NavigatorWithLoader = OpenSeadragon.Navigator & {
   imageLoader: { jobLimit: number; timeout: number; tileRetryMax: number; tileRetryDelay: number };
   tileCache: OpenSeadragon.TileCache;
@@ -535,6 +535,8 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
       }
       applyRequestedView(); requestDraw();
     });
+    prioritizeVisibleTiles(instance, loadingOptions.maxTilesPerFrame, loadingOptions.minPixelRatio,
+      () => valid() && !!overview?.naturalWidth && !failures.size);
     instance.addHandler('tile-loaded', event => {
       if (!valid() || !isMain(event.tiledImage)) return;
       failureCounts.delete(event.tile); failures.delete(event.tile);

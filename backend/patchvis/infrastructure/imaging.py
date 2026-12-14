@@ -103,7 +103,7 @@ class _TransformPool:
                     # new transform could be built. Only expand under sustained
                     # contention; at most one builder per profile is admitted.
                     if self._count and self._condition.wait_for(
-                            lambda: self._idle or self._building, timeout=.02):
+                            lambda: self._idle or self._building, timeout=.002):
                         continue
                     if self._building or self._count >= self.limit:
                         continue
@@ -181,7 +181,14 @@ def _to_srgb(image: Image.Image, transforms: dict | _TransformCache | None = Non
     if isinstance(profile, bytes):
         evidence["source_icc_sha256"] = hashlib.sha256(profile).hexdigest()
     alpha = None
-    if "A" in image.getbands() or "transparency" in image.info:
+    if image.mode == "RGBA":
+        # OpenSlide returns RGBA even for fully opaque interior tiles. Avoid
+        # copying the whole raster and compositing a white image in that case.
+        alpha = image.getchannel("A")
+        if alpha.getextrema() == (255, 255):
+            alpha.close()
+            alpha = None
+    elif "A" in image.getbands() or "transparency" in image.info:
         with image.convert("RGBA") as rgba:
             alpha = rgba.getchannel("A")
     source_mode = image.mode if image.mode in {"RGB", "CMYK", "L", "LAB"} else "RGB"

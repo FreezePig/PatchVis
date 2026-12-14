@@ -2,19 +2,19 @@ import { expect, test, type Page } from '@playwright/test';
 
 // Run against the real application and OpenSeadragon with a synthetic slide.
 // No workspace, network service, or patient files are needed.
-async function openWorkbench(page: Page) {
+async function openWorkbench(page: Page, side = 256) {
   const name = 'sample-'.repeat(12) + '01.tif';
   const ref = { source_id: 'source', slide_id: 'slide', content_version: 'v1' };
   const slide = { ...ref, kind: 'slide', display_name: name, relative_locator: name, metadata: {
-    dimensions_l0: [256, 256], mpp_x: .25, mpp_y: .25, objective_power: 40,
-    native_levels: [{ level: 0, scale_x: 1, scale_y: 1, dimensions_px: [256, 256] }],
+    dimensions_l0: [side, side], mpp_x: .25, mpp_y: .25, objective_power: 40,
+    native_levels: [{ level: 0, scale_x: 1, scale_y: 1, dimensions_px: [side, side] }],
   } };
   const rows = Array.from({ length: 1001 }, (_, i) => ({
     patch_id: i === 0 ? '9007199254740997' : String(i), source_row: i, x: (i % 32) * 8, y: Math.floor(i / 32) * 8,
     tissue_fraction: .75, parent_rows: {}, warning: null,
   }));
   const collection = { collection_id: 'draft', name: '测试集合', slide_ref: ref, slide_name: name,
-    width: 256, height: 256, count: rows.length, source_count: rows.length, warning_count: 0,
+    width: side, height: side, count: rows.length, source_count: rows.length, warning_count: 0,
     attrs: { window_size_level0: 8, reference_mpp: .5 }, warnings: [], extension_reasons: [] };
   const operation = { operation_id: 'job', processed: 1, total: 4, state: 'running' };
   await page.route('**/api/v1/**', route => {
@@ -32,7 +32,7 @@ async function openWorkbench(page: Page) {
     if (path.endsWith('/cancel')) operation.state = 'cancelled';
     if (path.endsWith('/discover') || path.includes('/coordinate-operations/')) return json(operation);
     if (path.endsWith('/zoom.dzi')) return route.fulfill({ contentType: 'application/xml',
-      body: '<Image xmlns="http://schemas.microsoft.com/deepzoom/2008" TileSize="256" Overlap="0" Format="png"><Size Width="256" Height="256"/></Image>' });
+      body: `<Image xmlns="http://schemas.microsoft.com/deepzoom/2008" TileSize="256" Overlap="0" Format="png"><Size Width="${side}" Height="${side}"/></Image>` });
     if (path.endsWith('/thumbnail') || path.endsWith('.png')) return route.fulfill({
       // Solid 256 x 256 PNG, matching the DZI tile size.
       contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAQAAAAEAAQAAAAB0CZXLAAAAH0lEQVR4nO3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAvg0hAAAB8Wch7gAAAABJRU5ErkJggg==', 'base64'),
@@ -43,6 +43,31 @@ async function openWorkbench(page: Page) {
   await expect(page.getByRole('button', { name: '点选' })).toBeEnabled();
   await expect(page.getByTestId('coordinate-viewer')).toHaveAttribute('data-ready', 'true');
 }
+
+test('fractional zoom requests the sharp DZI level without downloading an intermediate pyramid', async ({ page }) => {
+  await page.setViewportSize({ width: 1680, height: 1050 });
+  await openWorkbench(page, 16384);
+  await page.getByTestId('mode-slide').click();
+  await expect(page.locator('.coordinate-overview')).toBeVisible();
+  const requests: string[] = [];
+  page.on('request', request => {
+    const tile = request.url().split('zoom_files/')[1];
+    if (tile) requests.push(tile);
+  });
+  const zoom = async (power: string, level: number, center: number) => {
+    const input = page.getByLabel('指定倍率');
+    await input.fill(power);
+    await input.press('Enter');
+    await expect(page.getByTestId('slide-magnification').locator('strong')).toHaveText(power);
+    for (const x of [center - 1, center]) for (const y of [center - 1, center]) {
+      await expect.poll(() => requests).toContain(`${level}/${x}_${y}.png`);
+    }
+  };
+  await zoom('40', 14, 32);
+  // 12.4 / 40 = 0.31. Level 12 is closer to 1:1, but 13 is the level OSD paints.
+  await zoom('12.4', 13, 16);
+  expect(requests.filter(tile => tile.startsWith('12/'))).toEqual([]);
+});
 
 test('messages and progress leave the WSI viewport in place', async ({ page }) => {
   await openWorkbench(page);

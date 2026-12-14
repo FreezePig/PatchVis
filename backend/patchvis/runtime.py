@@ -56,6 +56,8 @@ class Runtime:
             self.jobs.start()
             self.directories.start()
         except BaseException:
+            if hasattr(self, "db"):
+                self.db.close()
             self.owner_lock.release()
             raise
 
@@ -74,4 +76,7 @@ class Runtime:
             self.resources.close()
             self.reader.close()
         finally:
-            self.owner_lock.release()
+            try:
+                self.db.close()
+            finally:
+                self.owner_lock.release()

@@ -2,6 +2,7 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 from io import BytesIO
 import os
+import sqlite3
 from pathlib import Path
 import threading
 
@@ -63,6 +64,30 @@ def test_memory_hit_does_not_read_or_touch_disk(tmp_path, monkeypatch):
     (tmp_path / "tile").unlink()
     without_memory = ImageCache(tmp_path, 100, memory_bytes=0)
     assert without_memory.get("tile") is None
+
+
+def test_tile_validation_reuses_connection_but_observes_committed_changes(local, monkeypatch):
+    runtime = local.api.runtime
+    registry, wid, ref = runtime.resources, local.ws.wid, local.slide_ref
+    opened = []
+    connect = sqlite3.connect
+
+    def track_connect(*args, **kwargs):
+        opened.append(args[0])
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", track_connect)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: registry.guard(wid, "slide", ref), range(24)))
+    assert all(path == local.files.root / "slide.tif" for _, path in results)
+    assert len(opened) <= 1
+
+    # The reader may keep statements, never a snapshot or the decoded binding.
+    runtime.db.write(lambda db: db.execute(
+        "UPDATE sources SET config='{}' WHERE workspace_id=? AND source_id=?", (wid, ref["source_id"])))
+    with pytest.raises(AppError) as failure:
+        registry.guard(wid, "slide", ref)
+    assert failure.value.code == "resource_unavailable"
 
 
 def test_tile_304_revalidates_source_and_never_masks_changed_file(local):
@@ -130,6 +155,21 @@ def test_duplicate_tile_requests_share_work_and_failed_flight_is_retryable(local
     assert registry._image_flights == {}
     monkeypatch.setattr(registry.reader, "tile", lambda *args: (b"retried", {}))
     assert read() == b"retried"
+
+
+def test_opaque_slide_tile_skips_compositing_without_changing_pixels(monkeypatch):
+    with Image.new("RGBA", (8, 8), (100, 20, 150, 255)) as image:
+        image.info["icc_profile"] = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        with monkeypatch.context() as patch:
+            patch.setattr(Image, "composite", lambda *a: pytest.fail("Opaque tile needs no white background"))
+            opaque, evidence = _to_srgb(image)
+        image.putpixel((0, 0), (100, 20, 150, 0))
+        edge, edge_evidence = _to_srgb(image)
+        with opaque, edge:
+            assert edge.getpixel((0, 0)) == (255, 255, 255)
+            assert opaque.getpixel((0, 0)) == (100, 20, 150)
+            assert edge.tobytes()[3:] == opaque.tobytes()[3:]
+            assert evidence == edge_evidence
 
 
 def test_icc_transform_is_built_once_per_handle_cache_and_preserves_pixels(monkeypatch):

@@ -304,14 +304,12 @@ class ResourceRegistry:
         return loads(row["record"])
 
     def guard(self, wid, kind, ref):
-        # One read transaction checks the workspace/resource/source tuple. Two
-        # independent SQLite connections per guard used to dominate warm tiles.
         rid = ref.get("slide_id") if kind == "slide" else ref.get("asset_id")
-        row = self.db.read(lambda db: db.execute(
+        row = self.db.lookup(
             "SELECT r.record,s.description,s.config FROM resources r JOIN sources s "
             "ON r.workspace_id=s.workspace_id AND r.source_id=s.source_id "
             "WHERE r.workspace_id=? AND r.source_id=? AND r.kind=? AND r.resource_id=? AND r.content_version=?",
-            (wid, ref.get("source_id"), kind, rid, ref.get("content_version"))).fetchone())
+            (wid, ref.get("source_id"), kind, rid, ref.get("content_version")))
         if row is None:
             raise AppError("resource_version_unavailable", "This resource version is not registered", 404, False, ref)
         record, description, config = (loads(row[key]) for key in ("record", "description", "config"))

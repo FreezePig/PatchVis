@@ -125,7 +125,7 @@ class ServerRegistry:
     def _private(self, sid):
         if sid == "local":
             raise AppError("invalid_server", "The built-in local service uses /api/v1 directly", 422)
-        row = self.db.read(lambda db: db.execute("SELECT * FROM servers WHERE server_id=?", (sid,)).fetchone())
+        row = self.db.lookup("SELECT * FROM servers WHERE server_id=?", (sid,))
         if row is None:
             raise AppError("server_unavailable", "Service connection does not exist", 404)
         return dict(row)
