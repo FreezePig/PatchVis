@@ -14,7 +14,7 @@ it('waits for sharp coverage, cancels stale neighbours and stops on background o
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
   const overview = document.createElement('img');
   Object.defineProperty(overview, 'naturalWidth', { value: 512 });
-  const events = new Map<string, () => void>();
+  const events = new Map<string, (event?: object) => void>();
   const image = {
     getFullyLoaded: vi.fn(() => false),
     source: {
@@ -39,26 +39,40 @@ it('waits for sharp coverage, cancels stale neighbours and stops on background o
   const cache = Object.assign(() => {}, { warm }) as ReturnType<typeof retainCoordinateTiles>;
   const prev = HTMLImageElement.prototype.decode;
   HTMLImageElement.prototype.decode = vi.fn();
-  const session = startWarmup(viewer, overview, cachePlan('balanced', {}), cache)!;
+  const failures = new Set<number>();
+  const session = startWarmup(viewer, overview, cachePlan('balanced', {}), cache, () => !failures.size)!;
   try {
     session.update(12);
     await vi.advanceTimersByTimeAsync(500);
     expect(warm).not.toHaveBeenCalled();
     image.getFullyLoaded.mockReturnValue(true);
+    failures.add(1);
+    session.update(12);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(warm).not.toHaveBeenCalled();
+    failures.clear();
     session.update(12);
     await vi.advanceTimersByTimeAsync(500);
     expect(warm).toHaveBeenCalledOnce();
     events.get('animation-start')!();
     expect(warm.mock.calls[0][1].aborted).toBe(true);
     left = .4;
+    const resident = { tiledImage: image, tile: { level: 12, x: 7, y: 4 } };
+    events.get('tile-loaded')!(resident);
     session.update(12);
     await vi.advanceTimersByTimeAsync(500);
-    expect(warm.mock.calls[1][0]).toBe('/tiles/7/4');
+    expect(warm.mock.calls[1][0]).not.toBe('/tiles/7/4');
+    events.get('animation-start')!();
+    events.get('tile-unloaded')!(resident);
+    left = .41;
+    session.update(12);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(warm.mock.calls[2][0]).toBe('/tiles/7/4');
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     document.dispatchEvent(new Event('visibilitychange'));
-    expect(warm.mock.calls[1][1].aborted).toBe(true);
+    expect(warm.mock.calls[2][1].aborted).toBe(true);
     await vi.advanceTimersByTimeAsync(1000);
-    expect(warm).toHaveBeenCalledTimes(2);
+    expect(warm).toHaveBeenCalledTimes(3);
   } finally {
     session.dispose();
     if (prev) HTMLImageElement.prototype.decode = prev;

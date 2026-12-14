@@ -137,6 +137,22 @@ describe('CoordinateCanvas tile downloads', () => {
     expect(fetchTile).toHaveBeenCalledTimes(2);
     expect(job.finish).toHaveBeenCalledOnce();
   });
+  it('never prefetches while a foreground job is outstanding', async () => {
+    let resolve!: (value: Response) => void;
+    fetchTile.mockImplementationOnce(() => new Promise(value => { resolve = value; }));
+    const { warm, source } = loader();
+    const job = jobFor(tileA);
+    const done = load(job, source);
+    const signal = new AbortController().signal;
+    try {
+      await expect(warm(tileA, signal, true)).resolves.toBeUndefined();
+      await expect(warm(tileB, signal, false)).resolves.toBeUndefined();
+      expect(fetchTile).toHaveBeenCalledOnce();
+    } finally {
+      resolve(response());
+      await done;
+    }
+  });
   it('revokes a pending decode URL when the viewer closes', async () => {
     const { source, dispose } = loader(), job = jobFor(tileA);
     const finish = job.finish;

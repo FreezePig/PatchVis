@@ -127,7 +127,9 @@ export function retainCoordinateTiles(source: OpenSeadragon.TileSource, byteLimi
   // foreground once, then let OSD own its canvas and texture lifecycle.
   async function warm(src: string, signal: AbortSignal, neighbour: boolean) {
     const url = new URL(src, document.baseURI), key = url.href;
-    if (!active || signal.aborted || url.origin !== window.location.origin) return;
+    // Speculation must not duplicate or take a slot from foreground work,
+    // including navigator jobs that share this source.
+    if (!active || pending.size || signal.aborted || url.origin !== window.location.origin) return;
     const cached = get(key);
     if (cached && neighbour) return decoded.get(key);
     if (warming.has(key)) return warming.get(key);

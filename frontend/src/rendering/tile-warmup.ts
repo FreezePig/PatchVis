@@ -5,7 +5,7 @@ import { chooseOverview, neighbours, type TilePlan } from './tile-policy';
 // One speculative transfer at a time, only after the actual viewport is sharp.
 // The main viewer and navigator continue using OSD's normal download slots.
 export function startWarmup(viewer: OpenSeadragon.Viewer, overview: HTMLImageElement,
-  plan: TilePlan, cache: ReturnType<typeof retainCoordinateTiles>) {
+  plan: TilePlan, cache: ReturnType<typeof retainCoordinateTiles>, hasCoverage: () => boolean) {
   const image = viewer.world.getItemAt(0), source = image.source;
   if (!plan.neighbours || !source.dimensions || !HTMLImageElement.prototype.decode) return;
   const tile = source.getTileWidth(source.maxLevel), overlap = source.tileOverlap;
@@ -14,6 +14,12 @@ export function startWarmup(viewer: OpenSeadragon.Viewer, overview: HTMLImageEle
   const layer = chooseOverview(width, height, source.maxLevel, tile, plan.overviewTiles);
   let surface: HTMLCanvasElement | undefined;
   const filled = new Set<number>();
+  // OSD textures can survive expiry of their compressed payload. Track only
+  // their grid addresses, never another reference to the canvas or image.
+  const resident = new Set<string>();
+  const address = (t: OpenSeadragon.Tile) => [t.level, t.x, t.y].join('/');
+  const ready = () => !stopped && !document.hidden && !!overview.naturalWidth
+    && hasCoverage() && image.getFullyLoaded() && viewer.viewport.getZoom(true) === viewer.viewport.getZoom(false);
   let timer: number | undefined, controller: AbortController | undefined;
   let last: { x: number; y: number; level: number; key: string } | undefined;
   let stopped = false;
@@ -36,8 +42,13 @@ export function startWarmup(viewer: OpenSeadragon.Viewer, overview: HTMLImageEle
     filled.add(x + y * layer.cols);
   }
 
+  viewer.addHandler('tile-unloaded', event => {
+    if (event.tiledImage === image) resident.delete(address(event.tile));
+  });
   viewer.addHandler('tile-loaded', event => {
-    if (event.tiledImage !== image || !layer || event.tile.level !== layer.level) return;
+    if (event.tiledImage !== image || stopped) return;
+    resident.add(address(event.tile));
+    if (!layer || event.tile.level !== layer.level) return;
     const data = (event as typeof event & { data?: HTMLImageElement }).data;
     if (data) draw(event.tile.x, event.tile.y, data);
   });
@@ -59,12 +70,13 @@ export function startWarmup(viewer: OpenSeadragon.Viewer, overview: HTMLImageEle
     };
     if (grid.left > grid.right || grid.top > grid.bottom) return;
     for (const [x, y] of neighbours(grid, cols, rows, dx, dy, plan.neighbours)) {
-      if (signal.aborted || !image.getFullyLoaded()) return;
+      if (signal.aborted || !ready()) return;
+      if (resident.has([level, x, y].join('/'))) continue;
       if (source.tileExists(level, x, y)) await cache.warm(source.getTileUrl(level, x, y), signal, true);
     }
     if (!layer || layer.level < source.minLevel) return;
     for (let i = 0; i < layer.cols * layer.rows; i++) {
-      if (signal.aborted || !image.getFullyLoaded()) return;
+      if (signal.aborted || !ready()) return;
       if (filled.has(i)) continue;
       const x = i % layer.cols, y = Math.floor(i / layer.cols);
       if (!source.tileExists(layer.level, x, y)) continue;
@@ -74,8 +86,7 @@ export function startWarmup(viewer: OpenSeadragon.Viewer, overview: HTMLImageEle
   }
 
   function schedule(level: number) {
-    if (stopped || document.hidden || !overview.naturalWidth || !image.getFullyLoaded()
-      || viewer.viewport.getZoom(true) !== viewer.viewport.getZoom(false)) {
+    if (!ready()) {
       cancel();
       return;
     }
@@ -111,6 +122,7 @@ export function startWarmup(viewer: OpenSeadragon.Viewer, overview: HTMLImageEle
     },
     dispose() {
       stopped = true;
+      resident.clear();
       cancel();
       document.removeEventListener('visibilitychange', visibility);
       if (surface) {

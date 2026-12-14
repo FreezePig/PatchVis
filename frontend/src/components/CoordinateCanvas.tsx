@@ -530,7 +530,7 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
     instance.addHandler('open', () => {
       if (!valid()) return;
       disposeTiles ??= retainCoordinateTiles(instance.world.getItemAt(0).source, plan.byteLimit, plan.blobCount);
-      if (overview) warmup ??= startWarmup(instance, overview, plan, disposeTiles);
+      if (overview) warmup ??= startWarmup(instance, overview, plan, disposeTiles, () => valid() && !failures.size);
       isOpen = true; setOpenedKey(viewerKey);
       configure();
       const previous = savedViewport.current;
@@ -562,7 +562,6 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
       // The drawer has painted this viewport. Complete its other layers before
       // the browser presents the frame.
       drawLayers();
-      warmup?.update(level);
       // Apply a request deferred for resize after this frame, not between the
       // WSI draw and the matching overlay draw.
       if (pendingView()) queueMicrotask(applyRequestedView);
@@ -570,6 +569,7 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
         hasPreview = true; previewTiles.clear(); setReady(true);
       }
       for (const tile of failures.keys()) if (!inView(tile)) failures.delete(tile);
+      warmup?.update(level);
       const exhausted = [...failures.values()].some(count => count > loadingOptions.tileRetryMax);
       if (tileError !== exhausted && !overlayFailed) {
         tileError = exhausted;
