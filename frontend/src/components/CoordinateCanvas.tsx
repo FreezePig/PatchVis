@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom';
 import OpenSeadragon from 'openseadragon';
 import { errorMessage, imageBlob } from '../api/client';
 import type { CoordinateRow } from '../api/coordinates';
-import { useServiceContext } from '../api/service-context';
+import { isDesktopSource, useServiceContext } from '../api/service-context';
+import { cachePlan, readMode, saveMode } from '../rendering/tile-policy';
+import { startWarmup } from '../rendering/tile-warmup';
 import type { Resource } from '../api/types';
 import { prioritizeVisibleTiles, retainCoordinateTiles } from '../rendering/coordinate-tiles';
 import { imageZoomForMagnification, maximumMagnification, MIN_MAGNIFICATION, nativeLevelZoom, objectivePower } from '../rendering/magnification';
@@ -60,7 +62,7 @@ const MAX_ZOOM_PIXEL_RATIO = 4;
 // OSD may keep extra decoded tiles while they are participating in a draw.
 // These are target counts. The separate compressed cache has hard limits.
 const loadingOptions = {
-  imageLoaderLimit: 8, maxTilesPerFrame: 8, maxImageCacheCount: 320,
+  imageLoaderLimit: 8, maxTilesPerFrame: 8,
   immediateRender: true, blendTime: 0, minPixelRatio: 0.5,
   timeout: 30000, tileRetryMax: 2, tileRetryDelay: 500,
 } satisfies OpenSeadragon.Options & { maxTilesPerFrame: number; tileRetryMax: number; tileRetryDelay: number };
@@ -108,6 +110,9 @@ function sameFrame(previous: CoordinateLayerFrame | undefined, next: CoordinateL
 export function CoordinateCanvas(props: CoordinateCanvasProps) {
   const { url, overviewUrl, rows, width, height, windowSize, selected, focus, viewRequest, tool, disabled } = props;
   const { api, server } = useServiceContext();
+  const [cacheMode, setCacheMode] = useState(readMode);
+  const remote = !isDesktopSource(server);
+  const plan = useMemo(() => cachePlan(cacheMode, navigator as Navigator & { deviceMemory?: number }, remote), [cacheMode, remote]);
   const host = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null);
   const viewer = useRef<OpenSeadragon.Viewer | null>(null);
   const current = useRef(props); current.current = props;
@@ -199,7 +204,7 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
     if (viewerRun === null || paused || !url || !host.current || !canvas.current) return;
     const element = host.current, overlayCanvas = canvas.current;
     const instance = OpenSeadragon({
-      ...loadingOptions, element, tileSources: url, showNavigationControl: false,
+      ...loadingOptions, maxImageCacheCount: plan.tileCount, element, tileSources: url, showNavigationControl: false,
       showNavigator: true, navigatorPosition: 'BOTTOM_RIGHT', navigatorSizeRatio: 0.2, navigatorAutoFade: false,
       animationTime: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 0.25,
       visibilityRatio: 0.8, constrainDuringPan: true, maxZoomPixelRatio: MAX_ZOOM_PIXEL_RATIO,
@@ -243,7 +248,8 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
     if (viewportBox) { viewportBox.style.position = 'absolute'; viewportBox.style.inset = '0'; viewportBox.style.zIndex = '3'; }
 
     let active = true, isOpen = false, hasPreview = false;
-    let disposeTiles: (() => void) | undefined;
+    let disposeTiles: ReturnType<typeof retainCoordinateTiles> | undefined;
+    let warmup: ReturnType<typeof startWarmup>, level = -1;
     let loadingStatus: string | null = initialLoading, tileError = false;
     let preview: CoordinatePreview | null = null, drag: Drag | null = null;
     let middlePan: { id: number; x: number; y: number } | null = null;
@@ -523,7 +529,8 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
     instance.addHandler('resize', configure);
     instance.addHandler('open', () => {
       if (!valid()) return;
-      disposeTiles ??= retainCoordinateTiles(instance.world.getItemAt(0).source);
+      disposeTiles ??= retainCoordinateTiles(instance.world.getItemAt(0).source, plan.byteLimit, plan.blobCount);
+      if (overview) warmup ??= startWarmup(instance, overview, plan, disposeTiles, () => valid() && !failures.size);
       isOpen = true; setOpenedKey(viewerKey);
       configure();
       const previous = savedViewport.current;
@@ -536,7 +543,7 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
       applyRequestedView(); requestDraw();
     });
     prioritizeVisibleTiles(instance, loadingOptions.maxTilesPerFrame, loadingOptions.minPixelRatio,
-      () => valid() && !!overview?.naturalWidth && !failures.size);
+      () => valid() && !!overview?.naturalWidth && !failures.size, value => { level = value; });
     // OSD retains failed tiles with exists=false. If retries finished while a
     // tile was offscreen, its return won't trigger another load-failed event.
     instance.addHandler('update-tile', event => {
@@ -562,6 +569,7 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
         hasPreview = true; previewTiles.clear(); setReady(true);
       }
       for (const tile of failures.keys()) if (!inView(tile)) failures.delete(tile);
+      warmup?.update(level);
       const exhausted = [...failures.values()].some(count => count > loadingOptions.tileRetryMax);
       if (tileError !== exhausted && !overlayFailed) {
         tileError = exhausted;
@@ -597,6 +605,7 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
       overviewRequest?.abort();
       if (overview) { overview.onload = null; overview.removeAttribute('src'); overview.remove(); }
       if (overviewObjectUrl) URL.revokeObjectURL(overviewObjectUrl);
+      warmup?.dispose();
       disposeTiles?.();
       tracker.destroy();
       dprQuery?.removeEventListener('change', watchDpr);
@@ -625,7 +634,7 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
     return dispose;
     // Collection, focus, modes and callbacks are read from refs. Rebuilding on
     // those changes would discard the same-WSI viewport and restart tile loads.
-  }, [url, overviewUrl, viewerKey, viewerRun, paused, attempt]);
+  }, [url, overviewUrl, viewerKey, viewerRun, paused, attempt, plan]);
 
   const navigate = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
@@ -680,6 +689,12 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
       name={slideControls.name} opened={opened} hasSlide={!!url} paused={paused} clearingCache={clearingCache}
       power={power} manual={manual !== null} magnification={power && currentZoom !== null ? power * currentZoom : null}
       pyramid={{ levels: nativeLevels ?? [], imageZoom: currentZoom, zoomTo }}
+      cacheMode={{ value: cacheMode, selected: plan.selected, change: next => {
+        suspendViewer.current?.();
+        setOpenedKey(null);
+        saveMode(next);
+        setCacheMode(next);
+      } }}
       metadataLoading={slideControls.metadataLoading} metadataError={slideControls.metadataError} retryMetadata={slideControls.retryMetadata}
       actionMessage={feedback?.message ?? null} actionError={feedback?.error ?? null}
       setMagnification={value => { if (power) zoomTo(imageZoomForMagnification(value, power)); }}

@@ -18,13 +18,14 @@ interface Downloads {
 // closest to 1:1 can otherwise displace the finer level OSD will actually draw.
 // Limit new candidates only. Cached tiles at *all* levels can still be painted.
 export function prioritizeVisibleTiles(viewer: OpenSeadragon.Viewer, budget: number, minRatio: number,
-  hasFallback: () => boolean) {
+  hasFallback: () => boolean, reportLevel?: (level: number) => void) {
   let pass: object | undefined;
   viewer.addHandler('update-level', event => {
     if (!viewer.world.getItemCount() || viewer.world.getItemAt(0) !== event.tiledImage || !Array.isArray(event.best)) return;
     const image = event.tiledImage as OpenSeadragon.TiledImage & { maxTilesPerFrame: number };
     const firstLevel = pass !== event.best; // OSD starts each viewport pass with a new list.
     pass = event.best;
+    if (firstLevel) reportLevel?.(Number(event.level));
     if (!hasFallback()) {
       image.maxTilesPerFrame = budget;
       return;
@@ -65,15 +66,18 @@ const TILE_IDLE_MS = 3 * 60_000;
 type RetainedTile = { blob: Blob; expiresAt: number };
 
 /** Keep successful same-origin GET tiles in the decoding viewer's bounded LRU. */
-export function retainCoordinateTiles(source: OpenSeadragon.TileSource, byteLimit = 24 * 1024 ** 2, tileLimit = 512): () => void {
+export function retainCoordinateTiles(source: OpenSeadragon.TileSource, byteLimit = 24 * 1024 ** 2, tileLimit = 512) {
   const downloads = source as OpenSeadragon.TileSource & Downloads;
   const nativeStart = downloads.downloadTileStart, nativeAbort = downloads.downloadTileAbort;
   const retained = new Map<string, RetainedTile>(), pending = new Map<TileJob, () => void>();
+  const decoded = new Map<string, HTMLImageElement>();
+  const warming = new Map<string, Promise<HTMLImageElement | undefined>>();
   let bytes = 0, active = true;
   let expiryTimer: number | undefined;
 
   function evict(key: string, tile: RetainedTile) {
     retained.delete(key);
+    decoded.delete(key);
     bytes -= tile.blob.size;
   }
   function expire(now: number) {
@@ -119,6 +123,44 @@ export function retainCoordinateTiles(source: OpenSeadragon.TileSource, byteLimi
     }
     scheduleExpiry();
   }
+  // Only idle neighbours have a decoded copy outside OSD. Hand it to the
+  // foreground once, then let OSD own its canvas and texture lifecycle.
+  async function warm(src: string, signal: AbortSignal, neighbour: boolean) {
+    const url = new URL(src, document.baseURI), key = url.href;
+    // Speculation must not duplicate or take a slot from foreground work,
+    // including navigator jobs that share this source.
+    if (!active || pending.size || signal.aborted || url.origin !== window.location.origin) return;
+    const cached = get(key);
+    if (cached && neighbour) return decoded.get(key);
+    if (warming.has(key)) return warming.get(key);
+    const transfer = new AbortController();
+    const abort = () => transfer.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    const timeout = window.setTimeout(abort, 5000);
+    const work = (async () => {
+      const blob = cached ?? await imageBlob(src, transfer.signal, 'no-store');
+      if (!active || signal.aborted || !blob.size || blob.size > byteLimit) return;
+      const image = new Image(), objectUrl = URL.createObjectURL(blob);
+      try {
+        image.src = objectUrl;
+        await image.decode();
+        if (!active || signal.aborted || image.width > 256 || image.height > 256) return;
+        if (!cached) keep(key, blob);
+        if (neighbour && retained.has(key)) {
+          decoded.set(key, image);
+          if (decoded.size > 16) decoded.delete(decoded.keys().next().value!);
+        }
+        return image;
+      } finally { URL.revokeObjectURL(objectUrl); }
+    })();
+    warming.set(key, work);
+    try { return await work; } finally {
+      window.clearTimeout(timeout);
+      signal.removeEventListener('abort', abort);
+      warming.delete(key);
+    }
+  }
+
   function clearTimer(job: TileJob) {
     if (job.jobId !== null) window.clearTimeout(job.jobId);
   }
@@ -161,6 +203,17 @@ export function retainCoordinateTiles(source: OpenSeadragon.TileSource, byteLimi
     // count only after invoking downloadTileStart.
     void (async () => {
       try {
+        const preparing = warming.get(key);
+        const ready = decoded.get(key) ?? (preparing && await preparing.catch(() => undefined));
+        if (ready) {
+          // Match native loader semantics even for an already decoded hit.
+          await Promise.resolve();
+          if (controller.signal.aborted) return;
+          decoded.delete(key);
+          job.finish(ready, null);
+          return;
+        }
+        if (controller.signal.aborted) return;
         const blob = await (cached ?? imageBlob(job.src, controller.signal, 'no-store'));
         if (controller.signal.aborted) return;
         image = new Image();
@@ -190,13 +243,15 @@ export function retainCoordinateTiles(source: OpenSeadragon.TileSource, byteLimi
     if (cancel) cancel();
     else nativeAbort.call(this, job);
   };
-  return () => {
+  return Object.assign(() => {
     if (!active) return;
     active = false;
     window.clearTimeout(expiryTimer);
     expiryTimer = undefined;
     for (const cancel of pending.values()) cancel();
     retained.clear();
+    decoded.clear();
+    warming.clear();
     bytes = 0;
-  };
+  }, { warm });
 }

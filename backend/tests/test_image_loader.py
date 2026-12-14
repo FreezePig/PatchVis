@@ -36,6 +36,24 @@ def run_case(local, scenario, *, slots=1, waiting=8):
     asyncio.run(run())
 
 
+def test_new_tile_sampling_cannot_reuse_legacy_tile_bodies_or_etags(local):
+    registry = local.api.runtime.resources
+    cache = local.api.runtime.cache
+    base = {"workspace_id": local.ws.wid, "kind": "slide", "ref": local.slide_ref,
+            "geometry": None, "sampling": None, "recipe": None, "max_size": None,
+            "identity": None, "pipeline": "display-v1-srgb-v1"}
+    old_tile = cache.key({**base, "operation": "tile", "tile": [9, 0, 0]})
+    cache.put(old_tile, b"old tile")
+    async def scenario(loader, generation, read):
+        result = await read(if_none_match=cache.etag(old_tile))
+        assert result.data is not None and result.data.startswith(b"\xff\xd8")
+        assert result.etag != cache.etag(old_tile)
+    run_case(local, scenario)
+    # Other recipes must keep their keys so an upgrade doesn't cold-start them.
+    old_dzi = cache.key({**base, "operation": "dzi", "tile": [None, None, None]})
+    assert registry.prepare_image(local.ws.wid, "slide", local.slide_ref, "dzi").key == old_dzi
+
+
 def test_cache_and_metadata_only_304_bypass_full_native_executor(local, monkeypatch):
     entered, release = threading.Event(), threading.Event()
     registry, cache = local.api.runtime.resources, local.api.runtime.cache

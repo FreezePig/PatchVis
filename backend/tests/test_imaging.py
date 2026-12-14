@@ -312,6 +312,87 @@ class _FakeSlide:
             self.closed = True
 
 
+@pytest.mark.parametrize("level,native,step", [(15, 1, 4), (13, 2, 16), (12, 3, 32)])
+def test_rounded_native_tile_reads_one_output_tile_and_preserves_overlap(
+    reader, monkeypatch, tmp_path, level, native, step,
+):
+    # The scanner truncates dimensions. Computing a scalar downsample from
+    # both axes gives 4.000043, 16.001755 and 32.003510 instead of 4, 16, 32.
+    slide = _FakeSlide()
+    slide.dimensions = (70984, 46885)
+    slide.level_dimensions = (slide.dimensions, (17746, 11721), (4436, 2930), (2218, 1465))
+    slide.level_downsamples = tuple((70984 / w + 46885 / h) / 2 for w, h in slide.level_dimensions)
+    slide.get_best_level_for_downsample = lambda d: max(i for i, v in enumerate(slide.level_downsamples) if v <= d)
+    calls = []
+    def read(location, index, size):
+        calls.append((location, index, size))
+        result = Image.new("RGBA", size, (27, 98, 122, 255))
+        result.info["icc_profile"] = SRGB
+        return result
+    slide.read_region = read
+    monkeypatch.setattr(openslide, "OpenSlide", lambda path: slide)
+    path = tmp_path / "rounded.svs"
+    path.touch()
+    for column in (1, 2):
+        data, info = reader.tile(path, level, column, 1)
+        with _assert_srgb(data, "JPEG") as image:
+            assert image.size == (256, 256)
+        assert info["color_evidence"]["status"] == "converted_to_srgb"
+    assert calls == [((x * step, 253 * step), native, (256, 256)) for x in (253, 507)]
+
+
+def test_rounded_native_tile_preserves_partial_edge_and_other_sampling(reader, tmp_path):
+    import numpy as np
+    import tifffile
+
+    path = tmp_path / "rounded.tif"
+    with tifffile.TiffWriter(path) as writer:
+        for i, (w, h, color) in enumerate([(3073, 2065, (202, 5, 5)), (768, 516, (5, 5, 202))]):
+            pixels = np.full((h, w, 3), color, dtype=np.uint8)
+            if i:
+                # A horizontal intensity ramp crossing the two-tile overlap.
+                pixels[:, 500:516] = np.arange(16, dtype=np.uint8)[None, :, None] * 12
+            writer.write(pixels, tile=(128, 128), photometric="rgb", subfiletype=i, metadata=None)
+    # The 769 x 517 DZI level has one extra column and row. Its corner must
+    # neither turn white nor switch back to the other (red) pyramid level.
+    tile, _ = reader.tile(path, 10, 3, 2)
+    with _assert_srgb(tile, "JPEG") as image:
+        assert image.size == (8, 10)
+        assert image.getextrema()[2][0] >= 195 and image.getextrema()[0][1] <= 10
+    left, _ = reader.tile(path, 10, 1, 1)
+    right, _ = reader.tile(path, 10, 2, 1)
+    with _assert_srgb(left, "JPEG") as a, _assert_srgb(right, "JPEG") as b:
+        for offset, expected in enumerate((84, 96)):
+            # A small tolerance allows native subpixel sampling and JPEG.
+            assert a.getpixel((254 + offset, 128))[1] == pytest.approx(expected, abs=9)
+            assert b.getpixel((offset, 128))[1] == pytest.approx(expected, abs=9)
+    _, info = reader.region(path, {"x": 0, "y": 0, "width": 512, "height": 512},
+                            {"output_size_px": [128, 128]})
+    assert info["recipe"]["native_level"] == 0
+
+
+@pytest.mark.parametrize("dimensions,scale", [
+    ((17746, 11719), 4.00038),  # only one axis fits
+    ((17746, 11721), 4.003),    # inconsistent downsample accumulates many pixels of drift
+    ((17570, 11605), 4.04),     # genuinely non-dyadic level
+])
+def test_irregular_native_tile_keeps_deepzoom_sampling(reader, monkeypatch, tmp_path, dimensions, scale):
+    slide = _FakeSlide()
+    slide.dimensions = (70984, 46885)
+    slide.level_dimensions = (slide.dimensions, dimensions)
+    slide.level_downsamples = (1., scale)
+    calls = []
+    def read(location, index, size):
+        calls.append((location, index, size))
+        return Image.new("RGBA", size)
+    slide.read_region = read
+    monkeypatch.setattr(openslide, "OpenSlide", lambda path: slide)
+    path = tmp_path / "irregular.svs"
+    path.touch()
+    reader.tile(path, 15, 2, 1)
+    assert calls == [((2028, 1012), 0, (1024, 1024))]
+
+
 def test_native_handle_cache_is_bounded_and_lru(monkeypatch, tmp_path):
     handles = []
     max_live = 0

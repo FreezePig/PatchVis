@@ -169,6 +169,8 @@ summary { cursor: pointer; }
 .zoom-calibration button { font-size: 13px; padding: 7px; margin-top: 8px; }
 .slide-view-actions { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
 .slide-view-actions h3 { font-size: 13px; font-weight: 400; color: var(--muted); margin-bottom: 8px; }
+.slide-cache-mode { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 13px; margin-bottom: 10px; }
+.slide-cache-mode select { width: auto; min-width: 0; max-width: 100%; }
 .slide-action-buttons { display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 6px; }
 .slide-action-buttons > button { padding: 7px 5px; font-size: 13px; min-width: 0; }
 .slide-action-buttons > button:first-child { grid-column: 1 / -1; }
