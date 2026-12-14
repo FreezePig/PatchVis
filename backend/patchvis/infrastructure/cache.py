@@ -8,7 +8,9 @@ from __future__ import annotations
 from collections import OrderedDict
 import hashlib
 import os
+import shutil
 import threading
+from time import monotonic
 import uuid
 from pathlib import Path
 
@@ -22,13 +24,16 @@ def matches_etag(condition: str, etag: str | None) -> bool:
 
 class ImageCache:
     def __init__(self, directory: Path, max_bytes: int, memory_bytes: int = 32 * 1024 * 1024,
-                 *, background_writes: bool = False, metadata_entries: int = 8192):
+                 *, background_writes: bool = False, metadata_entries: int = 8192, disk_reserve: int = 0):
         self.directory = directory
         directory.mkdir(parents=True, exist_ok=True)
         self.max_bytes = max_bytes
         self.memory_limit = min(memory_bytes, max_bytes)
-        if min(max_bytes, memory_bytes, metadata_entries) < 0:
+        if min(max_bytes, memory_bytes, metadata_entries, disk_reserve) < 0:
             raise ValueError("Cache capacities must be nonnegative")
+        self._disk_reserve = disk_reserve
+        self._next_space_check = 0.0
+        self._writable_bytes = 0
         self.lock = threading.Lock()
         self._disk_lock = threading.Lock()
         self._memory: OrderedDict[str, bytes] = OrderedDict()
@@ -152,6 +157,19 @@ class ImageCache:
             with self.lock:
                 if epoch != self._epoch:
                     return
+            # Check space off the request path. Do not shrink the LRU or discard
+            # existing files just because another process temporarily needs disk.
+            if self._disk_reserve:
+                now = monotonic()
+                if now >= self._next_space_check:
+                    self._next_space_check = now + 1.0
+                    try:
+                        self._writable_bytes = shutil.disk_usage(self.directory).free - self._disk_reserve
+                    except OSError:
+                        self._writable_bytes = 0
+                if self._writable_bytes < len(data):
+                    return
+                self._writable_bytes -= len(data)
             temp = self.directory / f".{key}.{uuid.uuid4().hex}.tmp"
             try:
                 temp.write_bytes(data)

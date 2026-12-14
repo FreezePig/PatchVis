@@ -40,7 +40,7 @@ class Runtime:
             self.root_access = AllowedRoots(self.db, settings.directory_roots, root_file=settings.root_file)
             self.reader = ImageReader(capacity=8, tile_cache_bytes=settings.native_cache_bytes)
             self.cache = ImageCache(settings.data_dir / "cache", settings.cache_bytes, settings.encoded_memory_bytes,
-                                    background_writes=True)
+                                    background_writes=True, disk_reserve=1024 ** 3)
             self.resources = ResourceRegistry(self.db, settings, self.reader, self.cache, root_access=self.root_access)
             self.catalog = Catalog(self.db, self.resources, self.service_id)
             self.snapshots = Snapshots(self.db, self.catalog, settings.data_dir)
