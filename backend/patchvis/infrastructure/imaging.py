@@ -35,6 +35,7 @@ MAX_RASTER_PIXELS = 64_000_000
 SLIDE_EXTENSIONS = (".svs", ".tif", ".tiff", ".ndpi", ".mrxs", ".scn")
 _TILE_SIZE = 254
 _OVERLAP = 1
+DZI_PIPELINE = "deepzoom-v2"
 
 
 def _size_limit(value: int | None, *, allow_none: bool = False) -> int | None:
@@ -264,6 +265,43 @@ def _same_recipe(actual: object, expected: object) -> bool:
     return type(actual) is type(expected) and actual == expected
 
 
+def _rounded_dzi_levels(
+    slide: openslide.AbstractSlide, zoom: DeepZoomGenerator,
+) -> dict[int, tuple[int, int, int, int]]:
+    """Find levels skipped only because scanner dimensions were rounded.
+
+    DZI asks for powers of two. OpenSlide picks the next finer native image
+    even for 4.000043 vs 4, multiplying read and ICC work 16-fold on a 4x pyramid.
+    Only accept subpixel rounding in *both* dimensions, and bound the drift
+    of OpenSlide's scalar downsample over the longest axis as well.
+    """
+    levels = {}
+    full_width, full_height = slide.dimensions
+    for index, (scale, (width, height)) in enumerate(zip(slide.level_downsamples, slide.level_dimensions)):
+        if not math.isfinite(scale) or scale <= 1 or min(width, height) <= 0:
+            continue
+        power = math.floor(math.log2(scale))
+        step = 1 << power
+        if (0 < power < zoom.level_count and step < scale <= step * 1.001
+                and abs(width * step - full_width) < step and abs(height * step - full_height) < step
+                and (scale - step) * max(width, height) < step):
+            levels.setdefault(zoom.level_count - 1 - power, (index, step, width, height))
+    return levels
+
+
+def _extend_dzi_edge(rgb: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """DZI rounds up. Extend the last sample instead of stretching the whole tile."""
+    output = rgb.crop((0, 0, *size))
+    w, h = rgb.size
+    if w < size[0]:
+        with rgb.crop((w - 1, 0, w, h)) as column:
+            output.paste(column, (w, 0))
+    if h < size[1]:
+        with output.crop((0, h - 1, size[0], h)) as row:
+            output.paste(row, (0, h))
+    return output
+
+
 @dataclass
 class _Handle:
     slide: openslide.AbstractSlide
@@ -274,6 +312,7 @@ class _Handle:
     color_evidence: dict | None = None
     busy: bool = False
     zoom: DeepZoomGenerator | None = None
+    rounded_levels: dict[int, tuple[int, int, int, int]] = field(default_factory=dict)
     transforms: dict | _TransformCache = field(default_factory=dict)
 
     def close(self) -> None:
@@ -645,6 +684,8 @@ class ImageReader:
     def _zoom(entry: _Handle) -> DeepZoomGenerator:
         if entry.zoom is None:
             entry.zoom = DeepZoomGenerator(entry.slide, tile_size=_TILE_SIZE, overlap=_OVERLAP, limit_bounds=False)
+            if entry.backend == "openslide":
+                entry.rounded_levels = _rounded_dzi_levels(entry.slide, entry.zoom)
         return entry.zoom
 
     def dzi(self, path: Path) -> bytes:
@@ -657,21 +698,31 @@ class ImageReader:
         with self._lease(path) as entry:
             zoom = self._zoom(entry)
             try:
-                location, native_level, read_size = zoom.get_tile_coordinates(level, (column, row))
                 size = zoom.get_tile_dimensions(level, (column, row))
+                rounded = entry.rounded_levels.get(level)
+                if rounded is None:
+                    location, native_level, read_size = zoom.get_tile_coordinates(level, (column, row))
+                else:
+                    # Anchor every tile, including overlap, to the exact DZI
+                    # grid in level-0 coordinates. Never accumulate rounded steps.
+                    native_level, step, width, height = rounded
+                    x, y = max(0, column * _TILE_SIZE - _OVERLAP), max(0, row * _TILE_SIZE - _OVERLAP)
+                    location = (x * step, y * step)
+                    read_size = (min(width - x, size[0]), min(height - y, size[1]))
             except ValueError as exc:
                 raise AppError("invalid_tile", "Deep Zoom tile address is outside this image", status=404) from exc
             if math.prod(read_size) > MAX_RASTER_PIXELS:
                 raise AppError("image_too_large", "Native tile exceeds the 64,000,000 decoded pixel limit", status=413)
             # DeepZoomGenerator.get_tile composites in the source color space
-            # and honors scanner backgrounds. Read its exact coordinates here
-            # so srgb-v1 always converts first and composites onto white.
+            # and honors scanner backgrounds. Read the pixels directly so
+            # srgb-v1 always converts first and composites onto white.
             with entry.slide.read_region(location, native_level, read_size) as pixels:
                 rgb, evidence = self._render(entry, pixels)
             signature = entry.signature
         try:
             if rgb.size != size:
-                resized = rgb.resize(size, resample=Image.Resampling.LANCZOS)
+                resized = (_extend_dzi_edge(rgb, size) if rounded is not None
+                           else rgb.resize(size, resample=Image.Resampling.LANCZOS))
                 rgb.close()
                 rgb = resized
             data = _encode(rgb, "JPEG")
@@ -681,7 +732,7 @@ class ImageReader:
         return data, {
             "output_size_px": list(size), "color_evidence": evidence, "mime_type": "image/jpeg",
             "recipe": {
-                "pipeline_version": "deepzoom-v1", "dzi_level": level, "column": column, "row": row,
+                "pipeline_version": DZI_PIPELINE, "dzi_level": level, "column": column, "row": row,
                 "tile_size": _TILE_SIZE, "overlap": _OVERLAP, "limit_bounds": False,
                 "format": "jpeg", "quality": 90, "color_policy": "srgb-v1",
                 "alpha_background_rgb": [255, 255, 255],

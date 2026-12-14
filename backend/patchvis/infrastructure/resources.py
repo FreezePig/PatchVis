@@ -18,6 +18,7 @@ from patchvis.config import Settings
 from patchvis.domain.errors import AppError
 from patchvis.infrastructure.allowed_roots import AllowedRoots
 from patchvis.infrastructure.database import Database, dumps, loads
+from patchvis.infrastructure.imaging import DZI_PIPELINE
 
 
 def new_id(prefix: str) -> str:
@@ -367,7 +368,8 @@ class ResourceRegistry:
             priority = 2
         key = self.cache.key({"workspace_id": wid, "kind": kind, "ref": ref, "operation": operation,
             "geometry": geometry, "sampling": sampling, "recipe": recipe, "max_size": max_size,
-            "tile": [level, column, row], "identity": identity, "pipeline": "display-v1-srgb-v1",
+            "tile": [level, column, row], "identity": identity,
+            "pipeline": DZI_PIPELINE if operation == "tile" else "display-v1-srgb-v1",
             **({"native_level": native_level} if native_level is not None else {})})
         return ImageRequest(wid, kind, ref, operation, key,
             {"geometry": geometry, "sampling": sampling, "recipe": recipe, "max_size": max_size,
