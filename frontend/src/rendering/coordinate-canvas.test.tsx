@@ -95,6 +95,70 @@ afterEach(() => {
 });
 
 describe('CoordinateCanvas viewer lifecycle and interaction contract', () => {
+  it('prioritizes sharp tiles only when the overview can cover missing pixels', () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+    render(<CoordinateCanvas {...makeProps({ overviewUrl: '/slide-a/thumbnail' })} />);
+    const viewer = osd.instances[0];
+    act(() => viewer.emit('open'));
+    const sharp = { level: 16, visibility: 2, squaredDistance: 4 };
+    const overview = viewer.canvas.firstElementChild as HTMLImageElement;
+    const level = (n: number, best: object[]) => {
+      viewer.emit('update-level', { tiledImage: viewer.image, level: n, best });
+      return (viewer.image as { maxTilesPerFrame?: number }).maxTilesPerFrame;
+    };
+    const best: object[] = [];
+    expect(level(16, best)).toBe(8);
+    expect(level(15, best)).toBe(8);
+    Object.defineProperty(overview, 'naturalWidth', { value: 32 });
+    const next: object[] = [];
+    expect(level(16, next)).toBe(8);
+    next.push(sharp);
+    expect(level(15, next)).toBe(0);
+    expect(sharp.visibility).toBe(Infinity);
+    expect(sharp.squaredDistance).toBe(4);
+    const edge = { level: 16, visibility: 2, squaredDistance: 9 };
+    next.push(edge);
+    viewer.emit('update-level', { tiledImage: viewer.image, level: 15, best: next, visibility: Infinity });
+    expect(sharp.squaredDistance).toBeLessThan(edge.squaredDistance);
+    expect(edge.squaredDistance).toBeLessThan(0);
+    const navigatorTile = { level: 12, visibility: 2 };
+    viewer.emit('update-level', { tiledImage: viewer.navigator.image, level: 11, best: [navigatorTile] });
+    expect(navigatorTile.visibility).toBe(2);
+    expect(level(15, [])).toBe(8); // New pass after zooming out.
+    act(() => viewer.emit('tile-load-failed', {
+      tiledImage: viewer.image, tile: { bounds: { intersection: () => true } }, message: 'Image load failed.',
+    }));
+    expect(level(14, next)).toBe(8);
+    expect(level(13, next)).toBe(8);
+  });
+
+  it('skips transient zoom levels and matches OSD pixel rounding at the destination', () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+    render(<CoordinateCanvas {...makeProps({ overviewUrl: '/slide-a/thumbnail' })} />);
+    const viewer = osd.instances[0];
+    Object.defineProperty(viewer.canvas.firstElementChild, 'naturalWidth', { value: 32 });
+    act(() => viewer.emit('open'));
+    viewer.viewport.getZoom.mockImplementation(current => current ? 8 : 1);
+    Object.assign(viewer.image.source, { minLevel: 0, maxLevel: 17, getPixelRatio: (level: number) => ({ x: 2 ** (15 - level) }) });
+    Object.assign(viewer.viewport, {
+      deltaPixelsFromPointsNoRotate: (point: { x: number }, current: boolean) => ({
+        x: point.x * (current ? 4 : .4999999999999999),
+      }),
+    });
+    const best: object[] = [];
+    const budgets = [17, 16, 15, 14, 13].map(level => {
+      viewer.emit('update-level', { tiledImage: viewer.image, level, best });
+      return (viewer.image as { maxTilesPerFrame?: number }).maxTilesPerFrame;
+    });
+    expect(budgets).toEqual([0, 0, 0, 8, 0]);
+
+    viewer.viewport.getZoom.mockImplementation(current => current ? 1 : 8);
+    const inside = { bounds: { intersection: () => ({}) } };
+    best.push({ bounds: { intersection: () => null } }, inside);
+    viewer.emit('update-level', { tiledImage: viewer.image, level: 13, best });
+    expect(best).toEqual([inside]);
+  });
+
   it.each([40, null])('zooms the live viewport to a native layer with objective %s', objective => {
     const host = render(<aside />).container;
     const props = makeProps({
@@ -507,6 +571,34 @@ describe('CoordinateCanvas viewer lifecycle and interaction contract', () => {
     expect(instance.destroy).toHaveBeenCalledOnce();
     expect(osd.create).toHaveBeenCalledTimes(2);
   });
+  it('restores error and fallback loading when an offscreen failure returns', () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+    render(<CoordinateCanvas {...makeProps({ overviewUrl: '/slide-a/thumbnail' })} />);
+    const viewer = osd.instances[0], tiledImage = viewer.image;
+    Object.defineProperty(viewer.canvas.firstElementChild, 'naturalWidth', { value: 32 });
+    let visible = false;
+    const tile = { bounds: { intersection: () => visible }, exists: false };
+    act(() => {
+      viewer.emit('open');
+      for (let i = 0; i < 3; i++) viewer.emit('tile-load-failed', { tiledImage, tile, message: 'Image load failed.' });
+      viewer.emit('update-viewport');
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    visible = true;
+    act(() => {
+      const best: object[] = [];
+      viewer.emit('update-level', { tiledImage, level: 16, best });
+      viewer.emit('update-tile', { tiledImage, tile });
+      viewer.emit('update-level', { tiledImage, level: 15, best });
+      viewer.emit('update-viewport');
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('WSI 图像块读取失败');
+    expect(tiledImage).toMatchObject({ maxTilesPerFrame: 8 });
+    visible = false;
+    act(() => viewer.emit('update-viewport'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('ignores old viewer callbacks after switching URL', () => {
     const props = makeProps(), view = render(<CoordinateCanvas {...props} />), old = osd.instances[0];
     act(() => old.emit('open'));

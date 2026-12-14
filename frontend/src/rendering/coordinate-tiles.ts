@@ -14,6 +14,53 @@ interface Downloads {
   downloadTileAbort(job: TileJob): void;
 }
 
+// OSD 5 visits levels from detail to overview. At fractional zoom, the level
+// closest to 1:1 can otherwise displace the finer level OSD will actually draw.
+// Limit new candidates only. Cached tiles at *all* levels can still be painted.
+export function prioritizeVisibleTiles(viewer: OpenSeadragon.Viewer, budget: number, minRatio: number,
+  hasFallback: () => boolean) {
+  let pass: object | undefined;
+  viewer.addHandler('update-level', event => {
+    if (!viewer.world.getItemCount() || viewer.world.getItemAt(0) !== event.tiledImage || !Array.isArray(event.best)) return;
+    const image = event.tiledImage as OpenSeadragon.TiledImage & { maxTilesPerFrame: number };
+    const firstLevel = pass !== event.best; // OSD starts each viewport pass with a new list.
+    pass = event.best;
+    if (!hasFallback()) {
+      image.maxTilesPerFrame = budget;
+      return;
+    }
+    const vp = viewer.viewport;
+    const current = vp.getZoom(true), target = vp.getZoom(false);
+    let wanted = firstLevel;
+    if (current !== target) {
+      // Use the same device-pixel comparison as OSD, including at exact powers
+      // of two where a rounded log2 can disagree with the drawing threshold.
+      const level = Number(event.level);
+      const pixel = image.source.getPixelRatio(level) as unknown as OpenSeadragon.Point;
+      const ratio = vp.deltaPixelsFromPointsNoRotate(pixel, false).x;
+      wanted = (level === image.source.minLevel || ratio >= minRatio)
+        && (level === image.source.maxLevel || ratio < 2 * minRatio);
+    }
+    if (target > current && event.best.length) {
+      // During zoom-in, OSD's current draw area still includes a wide border
+      // outside the destination. Do not download that border on a warm return.
+      const destination = vp.getBounds(false);
+      for (let i = event.best.length - 1; i >= 0; --i) {
+        if (!event.best[i].bounds.intersection(destination)) event.best.splice(i, 1);
+      }
+    }
+    image.maxTilesPerFrame = wanted ? budget : 0;
+    // OSD sorts before enforcing the limit. At exactly 1:1 a coarse tile
+    // also scores Infinity. Keep our already center-sorted candidates ahead
+    // of every new (nonnegative) distance in this pass. OSD recalculates both
+    // ranking fields from geometry when positioning tiles in the next pass.
+    for (const [rank, tile] of event.best.entries()) {
+      tile.visibility = Infinity;
+      if (Number(event.visibility) === Infinity) tile.squaredDistance = rank - event.best.length;
+    }
+  });
+}
+
 const TILE_IDLE_MS = 3 * 60_000;
 type RetainedTile = { blob: Blob; expiresAt: number };
 

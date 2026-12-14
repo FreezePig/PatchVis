@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+from contextlib import closing
 from pathlib import Path
 from typing import Callable, TypeVar
 
@@ -90,7 +92,9 @@ class Database:
     def __init__(self, path: Path):
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
-        with self.connect() as db:
+        self._lookup_lock = threading.Lock()
+        self._reader: sqlite3.Connection | None = None
+        with closing(self.connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
 
@@ -100,6 +104,25 @@ class Database:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA busy_timeout=3000")
         return db
+
+    def lookup(self, sql: str, params: tuple) -> sqlite3.Row | None:
+        """Single-row lookups on the tile path. Never hold the lock for file or network IO."""
+        with self._lookup_lock:
+            if self._reader is None:
+                reader = sqlite3.connect(self.path, timeout=3, isolation_level=None, check_same_thread=False)
+                reader.row_factory = sqlite3.Row
+                reader.execute("PRAGMA query_only=ON")
+                self._reader = reader
+            # Closing the cursor ends this statement's read snapshot before
+            # another thread reuses the connection, even on a failed fetch.
+            with closing(self._reader.execute(sql, params)) as cursor:
+                return cursor.fetchone()
+
+    def close(self) -> None:
+        with self._lookup_lock:
+            if self._reader is not None:
+                self._reader.close()
+                self._reader = None
 
     def read(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         db = self.connect()
