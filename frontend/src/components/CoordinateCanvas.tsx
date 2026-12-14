@@ -537,6 +537,13 @@ export function CoordinateCanvas(props: CoordinateCanvasProps) {
     });
     prioritizeVisibleTiles(instance, loadingOptions.maxTilesPerFrame, loadingOptions.minPixelRatio,
       () => valid() && !!overview?.naturalWidth && !failures.size);
+    // OSD retains failed tiles with exists=false. If retries finished while a
+    // tile was offscreen, its return won't trigger another load-failed event.
+    instance.addHandler('update-tile', event => {
+      if (event.tile.exists || !valid() || !isMain(event.tiledImage)) return;
+      const count = failureCounts.get(event.tile);
+      if (count && inView(event.tile)) failures.set(event.tile, count);
+    });
     instance.addHandler('tile-loaded', event => {
       if (!valid() || !isMain(event.tiledImage)) return;
       failureCounts.delete(event.tile); failures.delete(event.tile);

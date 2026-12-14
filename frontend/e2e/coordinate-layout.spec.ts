@@ -44,7 +44,7 @@ async function openWorkbench(page: Page, side = 256) {
   await expect(page.getByTestId('coordinate-viewer')).toHaveAttribute('data-ready', 'true');
 }
 
-test('fractional zoom requests the sharp DZI level without downloading an intermediate pyramid', async ({ page }) => {
+async function checkZoomLevels(page: Page, power: string, level: number, center: number) {
   await page.setViewportSize({ width: 1680, height: 1050 });
   await openWorkbench(page, 16384);
   await page.getByTestId('mode-slide').click();
@@ -64,9 +64,18 @@ test('fractional zoom requests the sharp DZI level without downloading an interm
     }
   };
   await zoom('40', 14, 32);
-  // 12.4 / 40 = 0.31. Level 12 is closer to 1:1, but 13 is the level OSD paints.
-  await zoom('12.4', 13, 16);
-  expect(requests.filter(tile => tile.startsWith('12/'))).toEqual([]);
+  await zoom(power, level, center);
+  // At 20× the center was already cached at 40×. Wait for new edge detail too.
+  if (power === '20') await expect.poll(() => requests).toContain('14/28_31.png');
+  expect(requests.filter(tile => tile.startsWith(`${level - 1}/`))).toEqual([]);
+}
+
+test('fractional zoom skips the coarser level even when it is closer to 1:1', async ({ page }) => {
+  await checkZoomLevels(page, '12.4', 13, 16);
+});
+
+test('half scale keeps sharp candidates when the coarse level scores infinity', async ({ page }) => {
+  await checkZoomLevels(page, '20', 14, 32);
 });
 
 test('messages and progress leave the WSI viewport in place', async ({ page }) => {

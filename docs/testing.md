@@ -37,7 +37,7 @@ npm --prefix frontend run test:e2e -- e2e/open-inputs.spec.ts e2e/coordinate-lay
 
 ## WSI 平移、缩放与回访
 
-2026-12-14，[#7](https://github.com/FreezePig/PatchVis/issues/7)。基线 `7bb87b8` 与实现 `062086f`。上面的布局规格新增 16,384×16,384 合成切片，用实际 OpenSeadragon 从 40× 缩到 12.4×。基线请求了多余的 DZI 12 层，修复后中心四块来自 13 层，无 12 层请求。升级 OpenSeadragon 时要重跑此用例，确认 `update-level` 事件仍提供同一轮的候选数组，并在选择下一层之前读取 `maxTilesPerFrame`。
+2026-12-14，[#7](https://github.com/FreezePig/PatchVis/issues/7)。基线 `7bb87b8` 与实现 `062086f`。上面的布局规格新增 16,384×16,384 合成切片，用实际 OpenSeadragon 从 40× 缩到 12.4×。基线请求了多余的 DZI 12 层，修复后中心四块来自 13 层，无 12 层请求。另一路径从 40× 缩到 20×，确认 DZI 14 层边缘能继续加载，13 层评分并列时不会挤掉清晰层。升级 OpenSeadragon 时要重跑这两条用例，确认 `update-level` 事件仍提供同一轮的候选数组，并在选择下一层之前读取 `maxTilesPerFrame`。
 
 [QuPath 的 DefaultImageRegionStore](https://github.com/qupath/qupath/blob/1657097fdf3db1c9822ea8571f6f6d73817a0048/qupath-core/src/main/java/qupath/lib/images/stores/DefaultImageRegionStore.java) 按视野中心距离排列请求，用缓存、较低分辨率和缩略图补齐缺口。PatchVis 保留中心优先和已有图像的覆盖，在概览就绪后进一步把新请求留给目标层，放大时排除目标视野外的边缘。两者没有做跨软件速度对比。
 

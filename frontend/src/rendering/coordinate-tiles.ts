@@ -50,9 +50,14 @@ export function prioritizeVisibleTiles(viewer: OpenSeadragon.Viewer, budget: num
       }
     }
     image.maxTilesPerFrame = wanted ? budget : 0;
-    // OSD sorts before enforcing the per-level limit. Preserve the previous
-    // candidates and let OSD break ties by distance to the viewport center.
-    for (const tile of event.best) tile.visibility = Infinity;
+    // OSD sorts before enforcing the limit. At exactly 1:1 a coarse tile
+    // also scores Infinity. Keep our already center-sorted candidates ahead
+    // of every new (nonnegative) distance in this pass. OSD recalculates both
+    // ranking fields from geometry when positioning tiles in the next pass.
+    for (const [rank, tile] of event.best.entries()) {
+      tile.visibility = Infinity;
+      if (Number(event.visibility) === Infinity) tile.squaredDistance = rank - event.best.length;
+    }
   });
 }
 

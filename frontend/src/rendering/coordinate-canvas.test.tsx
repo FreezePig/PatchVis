@@ -116,6 +116,11 @@ describe('CoordinateCanvas viewer lifecycle and interaction contract', () => {
     expect(level(15, next)).toBe(0);
     expect(sharp.visibility).toBe(Infinity);
     expect(sharp.squaredDistance).toBe(4);
+    const edge = { level: 16, visibility: 2, squaredDistance: 9 };
+    next.push(edge);
+    viewer.emit('update-level', { tiledImage: viewer.image, level: 15, best: next, visibility: Infinity });
+    expect(sharp.squaredDistance).toBeLessThan(edge.squaredDistance);
+    expect(edge.squaredDistance).toBeLessThan(0);
     const navigatorTile = { level: 12, visibility: 2 };
     viewer.emit('update-level', { tiledImage: viewer.navigator.image, level: 11, best: [navigatorTile] });
     expect(navigatorTile.visibility).toBe(2);
@@ -566,6 +571,34 @@ describe('CoordinateCanvas viewer lifecycle and interaction contract', () => {
     expect(instance.destroy).toHaveBeenCalledOnce();
     expect(osd.create).toHaveBeenCalledTimes(2);
   });
+  it('restores error and fallback loading when an offscreen failure returns', () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+    render(<CoordinateCanvas {...makeProps({ overviewUrl: '/slide-a/thumbnail' })} />);
+    const viewer = osd.instances[0], tiledImage = viewer.image;
+    Object.defineProperty(viewer.canvas.firstElementChild, 'naturalWidth', { value: 32 });
+    let visible = false;
+    const tile = { bounds: { intersection: () => visible }, exists: false };
+    act(() => {
+      viewer.emit('open');
+      for (let i = 0; i < 3; i++) viewer.emit('tile-load-failed', { tiledImage, tile, message: 'Image load failed.' });
+      viewer.emit('update-viewport');
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    visible = true;
+    act(() => {
+      const best: object[] = [];
+      viewer.emit('update-level', { tiledImage, level: 16, best });
+      viewer.emit('update-tile', { tiledImage, tile });
+      viewer.emit('update-level', { tiledImage, level: 15, best });
+      viewer.emit('update-viewport');
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('WSI 图像块读取失败');
+    expect(tiledImage).toMatchObject({ maxTilesPerFrame: 8 });
+    visible = false;
+    act(() => viewer.emit('update-viewport'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('ignores old viewer callbacks after switching URL', () => {
     const props = makeProps(), view = render(<CoordinateCanvas {...props} />), old = osd.instances[0];
     act(() => old.emit('open'));
